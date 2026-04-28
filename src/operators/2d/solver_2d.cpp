@@ -1,0 +1,111 @@
+#include "dgsem/operators/2d/solver_2d.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace dgsem {
+
+DGSolver2D::DGSolver2D(DGSpatialOperator2D spatial,
+                       std::shared_ptr<HyperbolicTimeIntegrator2D> hyperbolicIntegrator,
+                       std::shared_ptr<HyperbolicStageHook2D> hyperbolicStageHook)
+    : spatial_(std::move(spatial)),
+      hyperbolicIntegrator_(std::move(hyperbolicIntegrator)),
+      hyperbolicStageHook_(std::move(hyperbolicStageHook)) {
+  if (!hyperbolicIntegrator_) {
+    throw std::invalid_argument(
+        "DGSolver2D requires a non-null hyperbolic time integrator.");
+  }
+  if (!hyperbolicStageHook_) {
+    throw std::invalid_argument(
+        "DGSolver2D requires a non-null hyperbolic stage hook.");
+  }
+}
+
+const TimeIntegrator2D& DGSolver2D::integrator() const noexcept {
+  return *hyperbolicIntegrator_;
+}
+
+const HyperbolicTimeIntegrator2D& DGSolver2D::hyperbolicIntegrator() const {
+  if (!hyperbolicIntegrator_) {
+    throw std::logic_error(
+        "DGSolver2D does not currently hold a hyperbolic time integrator.");
+  }
+  return *hyperbolicIntegrator_;
+}
+
+const HyperbolicStageHook2D& DGSolver2D::hyperbolicStageHook() const {
+  if (!hyperbolicStageHook_) {
+    throw std::logic_error(
+        "DGSolver2D does not currently hold a hyperbolic stage hook.");
+  }
+  return *hyperbolicStageHook_;
+}
+
+void DGSolver2D::advanceOneStepHyperbolic(Field2D& state, double dt) const {
+  advanceOneStepHyperbolic(state, 0.0, dt);
+}
+
+void DGSolver2D::advanceOneStepHyperbolic(Field2D& state, double time,
+                                          double dt) const {
+  hyperbolicIntegrator().stepHyperbolic(spatial_, state, time, dt,
+                                        hyperbolicStageHook());
+}
+
+double DGSolver2D::estimateHyperbolicDt(const Field2D& state, double cfl) const {
+  return spatial_.estimateHyperbolicDt(state, cfl);
+}
+
+Field2D DGSolver2D::computeHyperbolicRHS(const Field2D& state) const {
+  return computeHyperbolicRHS(state, 0.0);
+}
+
+Field2D DGSolver2D::computeHyperbolicRHS(const Field2D& state, double time) const {
+  return spatial_.computeHyperbolicRHS(state, time);
+}
+
+Field2D DGSolver2D::solveHyperbolic(const Field2D& initialState, double t0,
+                                    double tEnd, double dt) const {
+  if (dt <= 0.0) {
+    throw std::invalid_argument("DGSolver2D::solveHyperbolic requires dt > 0.");
+  }
+  if (tEnd < t0) {
+    throw std::invalid_argument("DGSolver2D::solveHyperbolic requires tEnd >= t0.");
+  }
+
+  Field2D state = initialState;
+  double t = t0;
+
+  while (t < tEnd) {
+    const double localDt = std::min(dt, tEnd - t);
+    advanceOneStepHyperbolic(state, t, localDt);
+    t += localDt;
+  }
+
+  return state;
+}
+
+Field2D DGSolver2D::solveHyperbolicWithCfl(const Field2D& initialState, double t0,
+                                           double tEnd, double cfl) const {
+  if (cfl <= 0.0) {
+    throw std::invalid_argument(
+        "DGSolver2D::solveHyperbolicWithCfl requires cfl > 0.");
+  }
+  if (tEnd < t0) {
+    throw std::invalid_argument(
+        "DGSolver2D::solveHyperbolicWithCfl requires tEnd >= t0.");
+  }
+
+  Field2D state = initialState;
+  double t = t0;
+
+  while (t < tEnd) {
+    const double dtEstimate = estimateHyperbolicDt(state, cfl);
+    const double localDt = std::min(dtEstimate, tEnd - t);
+    advanceOneStepHyperbolic(state, t, localDt);
+    t += localDt;
+  }
+
+  return state;
+}
+
+}  // namespace dgsem

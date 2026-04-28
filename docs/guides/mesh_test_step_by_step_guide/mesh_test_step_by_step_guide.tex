@@ -1,0 +1,248 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{longtable,booktabs,array}
+\usepackage{hyperref}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\setmainfont{Times New Roman}
+\setsansfont{Arial}
+\setmonofont{Menlo}
+\setCJKmainfont{PingFang SC}
+\setCJKsansfont{PingFang SC}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+
+\title{\texttt{mesh\_test.cpp} 逐步讲解（详细版）}
+\author{项目路径：\texttt{/Users/ellascholze/Desktop/dgsem算法实现}}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{文档目的}
+这份文档专门讲解文件 \texttt{examples/1d/mesh/mesh\_test.cpp}，目标是让你能从零看懂：
+\begin{itemize}
+  \item 这个测试程序到底验证了哪些网格性质；
+  \item 每个函数输入是什么、输出是什么；
+  \item 为什么图像可以证明网格生成是合理的；
+  \item 后续你扩展到非结构网格时，哪些检查逻辑可以直接复用。
+\end{itemize}
+
+\section{程序总体流程（先建立全局图）}
+\texttt{main()} 的执行顺序可以概括为 7 步：
+\begin{enumerate}
+  \item 设定输出目录（默认 \texttt{docs/results/1d/mesh/generation\_test}）。
+  \item 构造参考单元对象 \texttt{OrthonormalLegendre1D(5)}。
+  \item 构造均匀网格 \texttt{SegmentMesh1D(0,1,12)}。
+  \item 构造一组指数拉伸边界点，并据此构造非均匀网格。
+  \item 对两个网格分别执行 \texttt{validateMesh()} 做数值正确性检查。
+  \item 对两个网格分别调用 \texttt{writeMeshSvg()} 生成示意图。
+  \item 打印通过信息与文件路径。
+\end{enumerate}
+
+如果其中任何一步失败，都会抛异常并返回错误码 1。
+
+\section{代码逐步讲解（按源文件顺序）}
+
+\subsection{1) 头文件区（第 1--11 行）}
+\begin{itemize}
+  \item \texttt{\#include "dgsem1d.hpp"}：引入你封装好的网格类、参考单元类等接口。
+  \item \texttt{\#include <Eigen/Dense>}：使用 \texttt{Eigen::VectorXd} 和 \texttt{Eigen::MatrixXd}。
+  \item \texttt{<filesystem>}：负责目录创建、拼接路径。
+  \item \texttt{<fstream>}：写 SVG 文件。
+  \item \texttt{<iomanip>}：控制数字输出精度（边界标签保留 3 位）。
+  \item 其余头文件用于数学函数、异常和字符串。
+\end{itemize}
+
+\subsection{2) \texttt{isStrictlyIncreasing()}（第 15--22 行）}
+功能：检查向量是否严格递增。
+
+逻辑：
+\begin{itemize}
+  \item 遍历相邻元素 \texttt{values(i), values(i+1)}。
+  \item 若出现 \texttt{values(i+1) <= values(i)}，直接返回 \texttt{false}。
+  \item 全部通过返回 \texttt{true}。
+\end{itemize}
+
+为什么重要：网格边界若不递增，会出现重叠单元或负长度单元，数值格式会失效。
+
+\subsection{3) \texttt{validateMesh()}（第 24--52 行）}
+这是“数值正确性检查核心函数”。输入：
+\begin{itemize}
+  \item \texttt{mesh}：待检查网格对象；
+  \item \texttt{ref}：参考单元节点（GLL 节点）；
+  \item \texttt{tol}：容差，默认 \(10^{-12}\)。
+\end{itemize}
+
+内部做了 4 类检查：
+\subsubsection*{(a) 基础合法性}
+\begin{itemize}
+  \item 单元数 \texttt{mesh.numElements()} 必须大于 0（第 26--28 行）。
+  \item 边界点必须严格递增（第 29--31 行）。
+  \item 单元长度必须全部为正（第 32--34 行）。
+\end{itemize}
+
+\subsubsection*{(b) 映射一致性}
+第 36 行先做映射：
+\begin{equation}
+X = \texttt{mesh.physicalNodes(ref.nodes())}
+\end{equation}
+得到每个单元内所有 DG 节点的物理坐标。
+
+\subsubsection*{(c) 端点精确对齐}
+对每个单元 \(e\)：
+\begin{itemize}
+  \item 左端节点 \texttt{X(0,e)} 应等于左边界 \texttt{edges(e)}（第 40--42 行）。
+  \item 右端节点 \texttt{X(last,e)} 应等于右边界 \texttt{edges(e+1)}（第 43--45 行）。
+\end{itemize}
+
+这一步验证了“参考单元到物理单元映射”是否正确。
+
+\subsubsection*{(d) 单元内部节点顺序}
+第 46--50 行：检查每个单元内部 \texttt{X(i+1,e) > X(i,e)}。
+
+作用：确保节点从左到右有序，避免后续导数、通量计算中坐标方向混乱。
+
+\subsection{4) \texttt{writeMeshSvg()}（第 54--118 行）}
+这个函数负责可视化输出，输入是输出文件路径、网格、参考节点和标题。
+
+\subsubsection*{(a) 准备数据}
+\begin{itemize}
+  \item \texttt{edges}：单元边界；
+  \item \texttt{X}：映射后的 DG 节点；
+  \item \texttt{xMin/xMax}：用于线性坐标映射。
+\end{itemize}
+
+\subsubsection*{(b) 画布与坐标映射}
+\begin{itemize}
+  \item 固定画布尺寸：\texttt{1500x260}。
+  \item 构造 \texttt{mapX(x)}：把物理坐标线性映射到像素坐标。
+\end{itemize}
+
+映射公式就是
+\begin{equation}
+\texttt{px} = m + \frac{x-x_{\min}}{x_{\max}-x_{\min}}(W-2m)
+\end{equation}
+其中 \(m\) 为边距，\(W\) 为图宽。
+
+\subsubsection*{(c) 写 SVG 结构}
+\begin{itemize}
+  \item 第 77--83 行：写 XML 头和背景。
+  \item 第 84--90 行：写标题和主轴线。
+\end{itemize}
+
+\subsubsection*{(d) 画边界线（红色）}
+第 92--102 行循环所有 \texttt{edges(i)}：
+\begin{itemize}
+  \item 画一条红色竖线表示单元边界；
+  \item 在下方写出边界数值标签。
+\end{itemize}
+
+\subsubsection*{(e) 画 DG 节点（蓝色）}
+第 104--110 行双循环所有单元和节点，画蓝色圆点。
+
+这一步让你能直观看到：
+\begin{itemize}
+  \item 均匀网格中蓝点在每个单元分布相同；
+  \item 非均匀网格中蓝点会随单元宽度缩放。
+\end{itemize}
+
+\subsubsection*{(f) 图例说明}
+第 112--115 行添加文字：红线是边界，蓝点是 DG 插值点。
+
+\subsection{5) \texttt{main()}（第 122--159 行）}
+\subsubsection*{(a) 输出目录处理}
+第 124--126 行：
+\begin{itemize}
+  \item 支持命令行自定义输出目录；
+  \item 若不传参数，默认输出到 \texttt{docs/results/1d/mesh/generation\_test}；
+  \item 自动创建目录。
+\end{itemize}
+
+\subsubsection*{(b) 参考单元构造}
+第 128 行：\texttt{OrthonormalLegendre1D reference(5)}。
+
+含义：每个单元使用 \(N=5\)（即 6 个 GLL 点）来展示节点映射。
+
+\subsubsection*{(c) 均匀网格构造}
+第 130 行：\texttt{SegmentMesh1D(0.0, 1.0, 12)}。
+
+含义：区间 \([0,1]\) 分成 12 个等长单元。
+
+\subsubsection*{(d) 非均匀网格构造}
+第 132--137 行：
+\begin{itemize}
+  \item 先造 13 个边界点（12 个单元）；
+  \item 使用指数映射
+  \begin{equation}
+  x(s)=\frac{e^{2.5s}-1}{e^{2.5}-1},\quad s\in[0,1]
+  \end{equation}
+  让边界在右侧更稠密；
+  \item 用这些边界点构造 \texttt{SegmentMesh1D nonuniformMesh}。
+\end{itemize}
+
+\subsubsection*{(e) 数值检查}
+第 139--140 行对两个网格都调用 \texttt{validateMesh()}。
+
+如果这里通过，说明网格几何和节点映射在数值上是自洽的。
+
+\subsubsection*{(f) 图像生成}
+第 142--148 行写两张图：
+\begin{itemize}
+  \item \texttt{mesh\_uniform.svg}
+  \item \texttt{mesh\_nonuniform.svg}
+\end{itemize}
+
+\subsubsection*{(g) 终端输出与异常处理}
+\begin{itemize}
+  \item 成功时打印 \texttt{Mesh checks passed.} 与文件路径。
+  \item 任意异常都会被 \texttt{catch} 捕获并打印失败原因，程序返回 1。
+\end{itemize}
+
+\section{为什么这能证明网格生成正确}
+“证明”来自两层证据：
+\begin{enumerate}
+  \item \textbf{数值层面}：严格检查了边界递增、正单元长度、映射端点一致、节点单调性。
+  \item \textbf{可视化层面}：图中红线和蓝点关系与网格几何规律一致（均匀/非均匀特征清晰可见）。
+\end{enumerate}
+
+两层同时通过，说明网格对象和参考节点映射是可靠的。
+
+\section{如何运行这个测试}
+\begin{verbatim}
+cmake -S . -B build
+cmake --build build -j
+./build/mesh_test
+\end{verbatim}
+
+可选：指定输出目录
+\begin{verbatim}
+./build/mesh_test /tmp/my_mesh_figures
+\end{verbatim}
+
+\section{输出文件说明}
+默认会生成：
+\begin{itemize}
+  \item \texttt{docs/results/1d/mesh/generation\_test/mesh\_uniform.svg}
+  \item \texttt{docs/results/1d/mesh/generation\_test/mesh\_nonuniform.svg}
+\end{itemize}
+
+你还可以用 \texttt{rsvg-convert} 转成 PNG：
+\begin{verbatim}
+rsvg-convert -w 1800 -h 300 docs/results/1d/mesh/generation_test/mesh_uniform.svg \
+  -o docs/results/1d/mesh/generation_test/mesh_uniform.png
+rsvg-convert -w 1800 -h 300 docs/results/1d/mesh/generation_test/mesh_nonuniform.svg \
+  -o docs/results/1d/mesh/generation_test/mesh_nonuniform.png
+\end{verbatim}
+
+\section{后续可扩展建议}
+如果后续你做非结构网格或更复杂坐标映射，这个测试程序可以按同样套路扩展：
+\begin{itemize}
+  \item 添加“单元体积守恒检查”；
+  \item 添加“Jacobian 正性检查”；
+  \item 增加多组拉伸参数和随机网格回归测试；
+  \item 让测试输出 CSV + 图像，便于 CI 自动比对。
+\end{itemize}
+
+\end{document}

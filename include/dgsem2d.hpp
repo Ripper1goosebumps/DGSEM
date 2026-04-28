@@ -1,0 +1,16 @@
+#pragma once
+
+#include "dgsem/core/2d/field_2d.hpp"
+#include "dgsem/core/2d/mesh_2d.hpp"
+#include "dgsem/core/2d/reference_element_2d.hpp"
+#include "dgsem/boundaries/2d/euler_boundary_2d.hpp"
+#include "dgsem/boundaries/2d/hyperbolic_boundary_2d.hpp"
+#include "dgsem/equations/2d/equation_2d.hpp"
+#include "dgsem/equations/2d/euler_2d.hpp"
+#include "dgsem/fluxes/2d/hyperbolic_numerical_flux_2d.hpp"
+#include "dgsem/indicators/2d/shock_indicator_2d.hpp"
+#include "dgsem/limiters/2d/hyperbolic_limiters_2d.hpp"
+#include "dgsem/operators/2d/spatial_operator_2d.hpp"
+#include "dgsem/operators/2d/solver_2d.hpp"
+#include "dgsem/operators/2d/volume_integral_2d.hpp"
+#include "dgsem/time/2d/time_integrator_2d.hpp"

@@ -1,0 +1,238 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,longtable,array}
+\usepackage{hyperref}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\setmainfont{Times New Roman}
+\setsansfont{Arial}
+\setmonofont{Menlo}
+\setCJKmainfont{PingFang SC}
+\setCJKsansfont{PingFang SC}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+
+\title{\texttt{OrthonormalLegendre1D} 类代码详解（新手版）}
+\author{项目：\texttt{/Users/ellascholze/Desktop/dgsem算法实现}}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{你会学到什么}
+这份文档只讲一个类：\texttt{OrthonormalLegendre1D}。读完你应当能回答：
+\begin{itemize}
+  \item 为什么它要单独成类；
+  \item 它如何构造 GLL 节点与权重；
+  \item 它如何构造 $V, V_r, D, \mathrm{LIFT}$；
+  \item 这些矩阵为什么对 DGSEM 必不可少；
+  \item 出问题时该从哪几个函数排查。
+\end{itemize}
+
+\section{先看它在头文件里的位置}
+类声明在 \texttt{include/dgsem1d.hpp} 的 15--47 行。
+
+\subsection{接口总览（按头文件顺序）}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.29\textwidth} >{\raggedright\arraybackslash}p{0.67\textwidth}}
+\toprule
+接口 & 作用 \\
+\midrule
+\texttt{OrthonormalLegendre1D(int degree)} & 构造函数：给定多项式阶数 $N$，一次性生成全部参考单元算子。 \\
+\texttt{degree()} / \texttt{numNodes()} & 返回阶数 $N$ 与节点数 $N+1$。 \\
+\texttt{nodes()} & 返回 GLL 节点向量 $\{r_i\}$。 \\
+\texttt{weights()} & 返回 GLL 求积权重 $\{\omega_i\}$。 \\
+\texttt{vandermonde()} & 返回 Vandermonde 矩阵 $V$。 \\
+\texttt{vandermondeDerivative()} & 返回导数 Vandermonde 矩阵 $V_r$。 \\
+\texttt{differentiationMatrix()} & 返回导数矩阵 $D = V_r V^{-1}$。 \\
+\texttt{liftMatrix()} & 返回边界注入矩阵 $\mathrm{LIFT}$。 \\
+\texttt{evalBasis(x)} & 在任意点 $x$ 评估全部归一化勒让德基函数值。 \\
+\texttt{evalBasisDerivative(x)} & 在任意点 $x$ 评估全部基函数导数值。 \\
+\texttt{vandermondeConditionNumber()} & 用 SVD 计算 $\kappa(V)$，判断数值稳定性。 \\
+\bottomrule
+\end{longtable}
+
+\section{为什么这个类必须存在}
+\texttt{DGSEM1D} 负责“方程与网格”，而 \texttt{OrthonormalLegendre1D} 负责“参考单元数学基础设施”。
+
+拆分后的好处：
+\begin{itemize}
+  \item 复用：同一套参考算子可服务多个 PDE；
+  \item 一致：避免 $V, D, LIFT$ 与节点/阶数不匹配；
+  \item 高效：这些矩阵只构造一次，RHS 里直接读。
+\end{itemize}
+
+\section{构造函数执行流程（最关键）}
+实现位于当前一维源码树，例如 \texttt{src/core/1d/reference\_element\_1d.cpp}。
+
+构造顺序非常固定：
+\begin{enumerate}
+  \item 检查阶数 \texttt{degree >= 1}；
+  \item 根据 \texttt{numNodes() = N+1} 分配 \texttt{nodes\_, weights\_, V\_, Vr\_, D\_, LIFT\_}；
+  \item 调用 \texttt{buildGLLNodesWeights()}；
+  \item 调用 \texttt{buildReferenceMatrices()}。
+\end{enumerate}
+
+这意味着：\textbf{只要对象构造成功，所有参考矩阵都已经可用，不需要额外初始化步骤。}
+
+\section{逐个函数拆解（代码 + 数学）}
+
+\subsection{1) \texttt{normalizedScale(int n)}（48--50 行）}
+返回
+\begin{equation}
+c_n = \sqrt{\frac{2n+1}{2}}.
+\end{equation}
+
+对应归一化勒让德基：
+\begin{equation}
+\hat P_n(r)=c_n P_n(r),
+\quad
+\int_{-1}^{1}\hat P_m\hat P_n\,dr=\delta_{mn}.
+\end{equation}
+
+直观理解：它把每个阶的基函数做了“尺度标准化”，减小高阶下量级差异。
+
+\subsection{2) \texttt{legendreAndDerivative(...)}（52--87 行）}
+输入是 $n,x$，输出是 $P_n(x)$ 与 $P_n'(x)$。
+
+这个函数做了三件事：
+\begin{itemize}
+  \item 用递推公式计算 $P_n$（69--76 行）；
+  \item 用
+  \begin{equation}
+  P_n'(x)=\frac{n(P_{n-1}(x)-xP_n(x))}{1-x^2}
+  \end{equation}
+  计算导数（86 行）；
+  \item 在 $x\approx\pm1$ 时切换到端点专用公式，避免分母 $1-x^2$ 接近 0 导致数值灾难（80--83 行）。
+\end{itemize}
+
+这就是为什么它稳定：普通写法在端点附近很容易出现巨大舍入误差。
+
+\subsection{3) \texttt{buildGLLNodesWeights()}（89--129 行）}
+
+\subsubsection*{节点构造}
+\begin{itemize}
+  \item 端点直接设置：\texttt{nodes\_(0)=-1, nodes\_(N)=1}（94--95 行）；
+  \item 内点用 Newton 迭代（97--119 行）；
+  \item 初值用余弦分布 \texttt{-cos(pi*i/N)}，有利于收敛（98 行）。
+\end{itemize}
+
+为什么方程写成
+\begin{equation}
+q(x)=P_{N-1}(x)-xP_N(x)=0 ?
+\end{equation}
+因为它与 $P_N'(x)$ 的零点等价。代码中 \texttt{q} 和 \texttt{dq} 在 109--110 行。
+
+\subsubsection*{权重构造}
+对每个节点 $r_i$，权重
+\begin{equation}
+\omega_i=\frac{2}{N(N+1)\left(P_N(r_i)\right)^2}
+\end{equation}
+在 122--128 行实现。
+
+\subsection{4) \texttt{buildReferenceMatrices()}（131--153 行）}
+这是类的核心函数。
+
+\subsubsection*{(a) 构造 $V$ 与 $V_r$}
+循环节点 $i$ 与阶数 $n$：
+\begin{equation}
+V_{i,n}=\hat P_n(r_i),
+\quad
+(V_r)_{i,n}=\hat P_n'(r_i)
+\end{equation}
+对应 134--143 行。
+
+\subsubsection*{(b) 构造导数矩阵 $D$}
+数学上
+\begin{equation}
+D=V_rV^{-1}.
+\end{equation}
+代码没显式求逆，而是
+\begin{equation}
+V^T X = V_r^T \Rightarrow X^T = D
+\end{equation}
+使用 QR 求解（147 行），更稳定。
+
+\subsubsection*{(c) 构造 LIFT}
+先构造边界选择矩阵
+\begin{equation}
+E = [\bm{e}_0,\bm{e}_N],
+\end{equation}
+即只有第一个和最后一个节点是 1（149--151 行）。
+再用
+\begin{equation}
+\mathrm{LIFT}=M^{-1}E,
+\quad
+M=\mathrm{diag}(\omega_i)
+\end{equation}
+在 152 行实现。
+
+直观上：把“左右边界两个残差信号”映射成“整个单元节点的修正量”。
+
+\subsection{5) \texttt{evalBasis(x)} 与 \texttt{evalBasisDerivative(x)}（155--175 行）}
+这两个函数不直接参与示例 RHS，但非常实用：
+\begin{itemize}
+  \item 做后处理插值；
+  \item 做投影或误差分析；
+  \item 给你将来做通用重构时备用。
+\end{itemize}
+
+\subsection{6) \texttt{vandermondeConditionNumber()}（177--184 行）}
+SVD 计算
+\begin{equation}
+\kappa(V)=\frac{\sigma_{\max}}{\sigma_{\min}}.
+\end{equation}
+
+若 $\sigma_{\min}$ 过小，矩阵接近奇异，意味着高阶下误差会被放大。这个接口就是给你“健康检查”用的。
+
+\section{这个类与 DGSEM RHS 的连接关系}
+在 \texttt{DGSEM1D::computeRHSLinearAdvection()}（245--305 行）中：
+\begin{itemize}
+  \item 体积项用 \texttt{basis().differentiationMatrix()}（255 行）；
+  \item 界面修正用 \texttt{basis().liftMatrix()}（300 行）；
+  \item 所有这些都依赖 \texttt{OrthonormalLegendre1D} 预先构造好的数据。
+\end{itemize}
+
+这证明了类拆分是合理的：\texttt{DGSEM1D} 不需要知道怎么构造勒让德与 Vandermonde，只需要拿结果来组装 RHS。
+
+\section{构造后的数据维度速查}
+设阶数 $N$，节点数 $N_p=N+1$：
+\begin{longtable}{lll}
+\toprule
+变量 & 维度 & 含义 \\
+\midrule
+\texttt{nodes\_} & $N_p\times 1$ & GLL 节点 \\
+\texttt{weights\_} & $N_p\times 1$ & GLL 权重 \\
+\texttt{V\_} & $N_p\times N_p$ & Vandermonde \\
+\texttt{Vr\_} & $N_p\times N_p$ & 导数 Vandermonde \\
+\texttt{D\_} & $N_p\times N_p$ & 导数矩阵 \\
+\texttt{LIFT\_} & $N_p\times 2$ & 边界残差注入矩阵 \\
+\bottomrule
+\end{longtable}
+
+\section{新手最常见误区（结合这个类）}
+\begin{itemize}
+  \item 误区1：把阶数 $N$ 当节点数。这里节点数是 $N+1$。
+  \item 误区2：直接求逆 \texttt{V.inverse()}。高阶下更不稳，当前 QR 解法更安全。
+  \item 误区3：端点导数照搬通式。$1-x^2\to0$ 会炸，需要端点分支。
+  \item 误区4：只看公式不看维度。建议调试时每一步打印矩阵 shape。
+\end{itemize}
+
+\section{你可以立刻做的自检实验}
+\begin{itemize}
+  \item 检查常数导数：\texttt{D * ones} 应接近 0；
+  \item 检查条件数：随 $N$ 增大观察 \texttt{cond(V)} 变化；
+  \item 检查节点对称性：\texttt{nodes(i)} $\approx$ \texttt{-nodes(N-i)}。
+\end{itemize}
+
+如果这三项都正确，\texttt{OrthonormalLegendre1D} 基本就可靠了。
+
+\section{一句话总结}
+\texttt{OrthonormalLegendre1D} 是你 DGSEM 代码的“参考单元算子工厂”：
+\begin{equation}
+(N) \longrightarrow \{\text{GLL 节点},\text{权重},V,V_r,D,\mathrm{LIFT}\}
+\end{equation}
+
+把这层封装好之后，你写任何 1D 守恒律求解器都会顺很多。
+
+\end{document}

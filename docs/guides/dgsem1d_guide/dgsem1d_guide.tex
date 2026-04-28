@@ -1,0 +1,310 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\setmainfont{Times New Roman}
+\setsansfont{Arial}
+\setmonofont{Menlo}
+\setCJKmainfont{PingFang SC}
+\setCJKsansfont{PingFang SC}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+
+\title{一维 DGSEM（C++/Eigen）新手友好讲解}
+\author{项目路径：\texttt{/Users/ellascholze/Desktop/dgsem算法实现}}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{先说结论：这份代码在做什么}
+你现在这份工程实现了一个可复用的一维 DGSEM 框架，目标是让你以后写别的方程时，直接调用已有类，不用每次从零搭基础设施。
+
+核心特点有三点：
+\begin{itemize}
+  \item 使用 C++ + Eigen，主计算路径走矩阵运算，便于向量化；
+  \item 用类封装好网格、基函数、微分矩阵、界面通量和时间推进；
+  \item Vandermonde 矩阵用\textbf{归一化正交勒让德多项式}构造，而不是幂基（$1,r,r^2,\cdots$），改善高阶病态问题。
+\end{itemize}
+
+代码文件：
+\begin{itemize}
+  \item \texttt{include/dgsem1d.hpp}：类接口定义；
+  \item \texttt{src/core/1d/}, \texttt{src/equations/1d/}, \texttt{src/operators/1d/} 等：按模块拆分的一维算法实现；
+  \item \texttt{examples/1d/advection/main.cpp}：线性对流验证案例。
+\end{itemize}
+
+\section{为什么示例选线性对流方程}
+很多新手会问：我想学 DGSEM，为什么总拿线性对流开刀？
+
+原因是它最适合做“算法框架验收”：
+\begin{itemize}
+  \item 方程简单：
+  \begin{equation}
+  u_t + a u_x = 0;
+  \end{equation}
+  \item 解析解已知（平移）：$u(x,t)=u_0(x-at)$；
+  \item 一旦有 bug（通量符号、边界处理、矩阵构造），误差会马上暴露。
+\end{itemize}
+
+所以线性对流不是限制，而是“单元测试方程”。框架稳定后，你可以替换成 Burgers、Euler 等守恒律。
+
+\section{DGSEM 是什么（直观版）}
+一句话：\textbf{DGSEM = DG（单元间不连续） + 谱元高阶插值（单元内高阶精度）}。
+
+\subsection{1) 空间切块}
+把区间 $[x_L,x_R]$ 切成 $K$ 个单元，每个单元内各自做高阶近似。
+
+\subsection{2) 单元内部近似}
+在每个单元里，取 $N+1$ 个插值点（GLL 点），把数值解表示成高阶多项式。
+
+\subsection{3) 单元边界“对话”}
+左单元和右单元边界值可能不一样（DG 允许不连续），所以要通过\textbf{数值通量}在界面耦合。
+
+\subsection{4) 最后得到 ODE 系统}
+空间离散后就变成
+\begin{equation}
+\frac{d\bm{u}}{dt}=\bm{RHS}(\bm{u}),
+\end{equation}
+再用 RK4 这类时间积分器推进。
+
+\section{参考单元映射：把所有单元统一处理}
+为了写代码方便，我们先在参考区间 $r\in[-1,1]$ 上构造算子，再映射到物理单元。
+
+单元 $e$ 上线性映射：
+\begin{equation}
+x(r)=x_c^{(e)}+J_e r,
+\quad J_e=\frac{\Delta x_e}{2},
+\quad r_x=\frac{1}{J_e}.
+\end{equation}
+
+物理导数变换：
+\begin{equation}
+\frac{\partial}{\partial x}=r_x\frac{\partial}{\partial r}.
+\end{equation}
+
+这就是代码里每个单元都有 \texttt{J} 和 \texttt{rx} 的原因。
+
+\section{你最关心的点：归一化正交勒让德基}
+\subsection{1) 为什么不用幂基}
+若用 $1,r,r^2,\cdots$ 做基，阶数高时 Vandermonde 条件数会迅速变大，线性代数解会不稳定。
+
+\subsection{2) 归一化正交勒让德定义}
+标准勒让德多项式为 $P_n(r)$，定义归一化基函数：
+\begin{equation}
+\hat P_n(r)=\sqrt{\frac{2n+1}{2}}\,P_n(r).
+\end{equation}
+满足
+\begin{equation}
+\int_{-1}^{1}\hat P_m(r)\hat P_n(r)dr=\delta_{mn}.
+\end{equation}
+
+正交 + 归一化能显著改善数值稳定性，尤其高阶时更明显。
+
+\subsection{3) Vandermonde 与导数矩阵}
+给定插值点 $r_i$，构造
+\begin{equation}
+V_{ij}=\hat P_j(r_i),
+\quad V^{(r)}_{ij}=\frac{d\hat P_j}{dr}(r_i).
+\end{equation}
+插值微分矩阵为
+\begin{equation}
+D=V^{(r)}V^{-1}.
+\end{equation}
+
+代码里为了更稳健没有直接求逆，而是线性求解实现等价操作。
+
+\section{GLL 节点与权重（DGSEM 的关键）}
+\subsection{1) 节点}
+$N+1$ 个 GLL 点包含端点：
+\begin{equation}
+r_0=-1,\quad r_N=1,
+\end{equation}
+中间点是 $P_N'(r)$ 的零点。代码中用 Newton 迭代求这些内点。
+
+\subsection{2) 积分权重}
+GLL 求积权重：
+\begin{equation}
+\omega_i=\frac{2}{N(N+1)\left(P_N(r_i)\right)^2}.
+\end{equation}
+
+这些权重用于离散内积、误差计算、以及 LIFT 构造。
+
+\section{离散方程怎么来的（从 PDE 到代码）}
+以线性对流为例：
+\begin{equation}
+u_t + a u_x = 0,\quad f(u)=au.
+\end{equation}
+
+在单元上，强形式离散（与你代码一致）可写成：
+\begin{equation}
+\frac{d\bm{u}_e}{dt}
+= -r_x D\bm{f}_e - r_x\,\mathrm{LIFT}\,\bm{g}_e.
+\end{equation}
+
+其中边界修正项
+\begin{equation}
+\bm{g}_e=
+\begin{bmatrix}
+ f_L-f_L^*\\
+ f_R^*-f_R
+\end{bmatrix}.
+\end{equation}
+
+注意这个符号非常关键：体积项和修正项都带负号。符号错了会直接导致发散。
+
+\subsection{数值通量}
+代码使用 Lax--Friedrichs：
+\begin{equation}
+f^*(u^-,u^+)=\frac12\left[a(u^-+u^+) - |a|(u^+-u^-)\right].
+\end{equation}
+对线性对流它等价于上风通量（当 $a>0$ 时主要看左状态）。
+
+\section{LIFT 矩阵是什么，为什么要它}
+很多初学者第一次看到 LIFT 会懵。可以这样理解：
+
+\begin{itemize}
+  \item 界面只有两个点（左端、右端）有“跳跃信息”；
+  \item 这两个点的信息要注入整个单元节点向量；
+  \item LIFT 就是把“边界两点的残差”映射成“单元内 $N+1$ 个点的修正”。
+\end{itemize}
+
+在这份代码中：
+\begin{equation}
+\mathrm{LIFT}=M^{-1}E,
+\end{equation}
+其中 $M=\mathrm{diag}(\omega_i)$，$E$ 只在首尾节点放置 1（对应左右边界）。
+
+\section{时间推进：RK4 是怎么调用 RHS 的}
+离散后得到 ODE：
+\begin{equation}
+\frac{d\bm{U}}{dt}=\bm{R}(\bm{U}).
+\end{equation}
+
+代码用经典 RK4：
+\begin{align}
+\bm{k}_1 &= \bm{R}(\bm{U}^n),\\
+\bm{k}_2 &= \bm{R}(\bm{U}^n+\tfrac12\Delta t\bm{k}_1),\\
+\bm{k}_3 &= \bm{R}(\bm{U}^n+\tfrac12\Delta t\bm{k}_2),\\
+\bm{k}_4 &= \bm{R}(\bm{U}^n+\Delta t\bm{k}_3),\\
+\bm{U}^{n+1}&=\bm{U}^n+\tfrac{\Delta t}{6}(\bm{k}_1+2\bm{k}_2+2\bm{k}_3+\bm{k}_4).
+\end{align}
+
+\section{C++ 类设计逐条解释}
+\subsection{类一：\texttt{OrthonormalLegendre1D}}
+作用：只负责参考单元数学对象。
+
+重要成员：
+\begin{itemize}
+  \item \texttt{nodes\_}：GLL 节点；
+  \item \texttt{weights\_}：GLL 权重；
+  \item \texttt{V\_}、\texttt{Vr\_}：Vandermonde 与导数 Vandermonde；
+  \item \texttt{D\_}：微分矩阵；
+  \item \texttt{LIFT\_}：边界残差注入矩阵。
+\end{itemize}
+
+对外接口让你能在别的求解器里直接拿这些矩阵，不耦合具体 PDE。
+
+\subsection{类二：\texttt{DGSEM1D}}
+作用：负责物理网格与方程 RHS。
+
+重要成员：
+\begin{itemize}
+  \item \texttt{xEdges\_}：网格边界；
+  \item \texttt{dx\_}、\texttt{J\_}、\texttt{rx\_}：几何映射系数；
+  \item \texttt{computeRHSLinearAdvection()}：线性对流右端项；
+  \item \texttt{rk4StepLinearAdvection()}：单步推进。
+\end{itemize}
+
+\section{矩阵维度表（很重要）}
+为了避免下标错误，你可以一直对照下表：
+
+\begin{longtable}{lll}
+\toprule
+符号 & 维度 & 含义 \\
+\midrule
+$N$ & 标量 & 单元内多项式阶数 \\
+$N_p=N+1$ & 标量 & 每个单元节点数 \\
+$K$ & 标量 & 单元数量 \\
+$U$ & $N_p\times K$ & 全局离散解（每列一个单元） \\
+$D$ & $N_p\times N_p$ & 参考单元微分矩阵 \\
+$\mathrm{LIFT}$ & $N_p\times 2$ & 边界修正注入矩阵 \\
+$G$ & $2\times K$ & 左/右边界残差 \\
+RHS & $N_p\times K$ & 时间导数 \\
+\bottomrule
+\end{longtable}
+
+\section{Eigen 向量化是怎么体现的}
+在你的实现中，主要计算都写成矩阵操作：
+\begin{itemize}
+  \item 体积项：\texttt{rhs = -(D * F)}；
+  \item 几何缩放：\texttt{rhs.array().rowwise() *= rx.transpose().array()}；
+  \item 修正项：\texttt{correction = LIFT * G}。
+\end{itemize}
+
+这样可以减少显式双重循环，让编译器和底层库更容易做 SIMD/缓存优化。
+
+\section{边界条件处理（周期/Dirichlet）}
+\subsection{周期边界}
+最后一个单元右端与第一个单元左端连接。
+
+\subsection{Dirichlet 边界}
+最左界面用给定左边界值，最右界面用给定右边界值，其余内部界面还是相邻单元耦合。
+
+这两种模式在 \texttt{BoundaryType} 枚举里切换。
+
+\section{示例程序你应该怎么看}
+\texttt{examples/1d/advection/main.cpp} 做了下面几件事：
+\begin{itemize}
+  \item 设定参数（$N=6, K=24, [0,2\pi], a=1$）；
+  \item 用初值 $u(x,0)=\sin x$ 采样成离散节点值；
+  \item 按 CFL 估计时间步长并迭代到 $t=2\pi$；
+  \item 用解析解平移对比，计算加权 $L^2$ 误差。
+\end{itemize}
+
+一轮平移后理论上应回到初值，误差应非常小。当前结果约为
+\begin{equation}
+\|e\|_{L^2,w}\approx 9.88916\times 10^{-12}.
+\end{equation}
+
+\section{常见坑与排查清单（新手必看）}
+\begin{itemize}
+  \item \textbf{坑1：通量修正符号写反}。表现为很快爆炸或误差异常大。
+  \item \textbf{坑2：边界左右状态 $u^-,u^+$ 对调}。表现为波传播方向错。
+  \item \textbf{坑3：忘记乘几何系数 $r_x$}。表现为不同网格下结果尺度错。
+  \item \textbf{坑4：矩阵维度对不上}。先核对本手册“维度表”。
+  \item \textbf{坑5：时间步太大}。即使空间离散对，RK4 仍会因 CFL 超限不稳定。
+\end{itemize}
+
+\section{如何把它扩展成通用求解器}
+推荐你按这个顺序扩展：
+\begin{itemize}
+  \item 第一步：把 \texttt{flux(u)} 和 \texttt{numFlux(u-,u+)} 做成可传入函数对象；
+  \item 第二步：把 \texttt{computeRHSLinearAdvection} 改成通用 \texttt{computeRHSConservationLaw}；
+  \item 第三步：加入非线性方程（例如 Burgers）并测试激波场景；
+  \item 第四步：需要时再加限器（TVB/WENO）避免 Gibbs 振荡。
+\end{itemize}
+
+\section{编译和运行}
+\begin{verbatim}
+cmake -S . -B build
+cmake --build build -j
+./build/dgsem1d_example
+\end{verbatim}
+
+\section{最后给新手的学习路径建议}
+如果你希望稳扎稳打，建议按下面顺序：
+\begin{itemize}
+  \item 先只改初值函数（\texttt{sin} 改成高斯包），确认误差与守恒行为；
+  \item 再改 $N,K$ 观察精度和成本变化；
+  \item 再实现通用通量接口；
+  \item 最后上非线性方程与限器。
+\end{itemize}
+
+这样每一步都可验证，不容易把问题混在一起。
+
+\end{document}
