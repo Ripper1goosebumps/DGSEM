@@ -245,7 +245,7 @@ int main(int argc, char* argv[]) {
       kXLeft, kXRight, kYBottom, kYTop, config.numElementsX, config.numElementsY,
       reference);
   auto equation = std::make_shared<dgsem::EulerEquation2D>(kGamma);
-  auto surfaceFlux = std::make_shared<dgsem::HLLCFlux2D>();
+  auto surfaceFlux = std::make_shared<dgsem::RusanovFlux2D>();
   auto rightBoundary = std::make_shared<dgsem::SupersonicOutflowEulerBoundary2D>();
   auto wallBoundary = std::make_shared<dgsem::SlipWallEulerBoundary2D>();
   auto boundary = std::make_shared<dgsem::DoubleMachReflectionBoundary2D>(
