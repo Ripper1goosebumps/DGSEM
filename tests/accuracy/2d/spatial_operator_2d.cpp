@@ -1,6 +1,7 @@
 #include "tests/common/test_utils_2d.hpp"
 
 #include <cmath>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -30,6 +31,58 @@ double weightedL2Error(const dgsem::CartesianQuadMesh2D& mesh,
     }
   }
   return std::sqrt(sum);
+}
+
+class CopyBoundary2D final : public dgsem::HyperbolicBoundaryCondition2D {
+ public:
+  std::string name() const override { return "CopyBoundary2D"; }
+
+  void validateForEquation(const dgsem::HyperbolicEquation2D& equation) const override {
+    if (equation.numVars() < 1) {
+      throw std::invalid_argument("CopyBoundary2D requires at least one variable.");
+    }
+  }
+
+  Eigen::VectorXd exteriorState(const dgsem::HyperbolicEquation2D& equation,
+                                const dgsem::HyperbolicFaceGeometry2D& faceGeometry,
+                                const Eigen::VectorXd& interiorState,
+                                double time) const override {
+    (void)equation;
+    (void)faceGeometry;
+    (void)time;
+    return interiorState;
+  }
+};
+
+std::shared_ptr<dgsem::UnstructuredQuadMesh2D> makeUnstructuredQuadMesh(
+    const dgsem::OrthonormalLegendre2D& reference) {
+  const std::vector<dgsem::MeshPoint2D> points = {
+      {0.00, 0.00}, {1.15, 0.08}, {2.25, 0.00},
+      {0.12, 0.88}, {1.05, 1.05}, {2.08, 0.82},
+      {0.00, 1.78}, {1.02, 1.92}, {2.22, 1.70},
+  };
+  const std::vector<dgsem::QuadElementNodes2D> elements = {
+      {0, 1, 4, 3},
+      {1, 2, 5, 4},
+      {3, 4, 7, 6},
+      {4, 5, 8, 7},
+  };
+  const std::vector<dgsem::QuadBoundaryEdge2D> boundaryEdges = {
+      {0, 1, dgsem::Mesh2D::kBottomBoundary},
+      {1, 2, dgsem::Mesh2D::kBottomBoundary},
+      {2, 5, dgsem::Mesh2D::kRightBoundary},
+      {5, 8, dgsem::Mesh2D::kRightBoundary},
+      {8, 7, dgsem::Mesh2D::kTopBoundary},
+      {7, 6, dgsem::Mesh2D::kTopBoundary},
+      {6, 3, dgsem::Mesh2D::kLeftBoundary},
+      {3, 0, dgsem::Mesh2D::kLeftBoundary},
+  };
+  return std::make_shared<dgsem::UnstructuredQuadMesh2D>(points, elements, boundaryEdges,
+                                                         reference);
+}
+
+double maxAbs(const dgsem::Field2D& field, int variable = 0) {
+  return field.var(variable).cwiseAbs().maxCoeff();
 }
 
 }  // namespace
@@ -88,6 +141,32 @@ int main() {
           "DGSpatialOperator2D should achieve close to degree-order accuracy on the first refinement.");
   require(order12 > 2.9,
           "DGSpatialOperator2D should approach degree-order accuracy on finer meshes.");
+
+  {
+    const dgsem::OrthonormalLegendre2D reference(3);
+    auto mesh = makeUnstructuredQuadMesh(reference);
+    auto equation = std::make_shared<dgsem::LinearAdvectionEquation2D>(
+        Eigen::Vector2d(0.45, -0.20));
+    auto flux = std::make_shared<dgsem::RusanovFlux2D>();
+    auto boundary = std::make_shared<CopyBoundary2D>();
+    dgsem::DGSpatialOperator2D spatial(reference, mesh, equation, flux, boundary);
+
+    const dgsem::Field2D constantState =
+        spatial.sampleScalar([](double, double) { return 1.75; });
+    const dgsem::Field2D rhs = spatial.computeHyperbolicRHS(constantState);
+    require(maxAbs(rhs) < 1.0e-12,
+            "UnstructuredQuadMesh2D should preserve constant states in RHS assembly.");
+
+    dgsem::DGSolver2D solver(spatial, std::make_shared<dgsem::SSPRK3Integrator2D>());
+    const double dt = solver.estimateHyperbolicDt(constantState, 0.1);
+    require(std::isfinite(dt) && dt > 0.0,
+            "UnstructuredQuadMesh2D should support geometric CFL estimation.");
+
+    const dgsem::Field2D evolved =
+        solver.solveHyperbolicWithCfl(constantState, 0.0, 0.02, 0.1);
+    require(maxAbs(evolved - constantState) < 1.0e-12,
+            "UnstructuredQuadMesh2D should run through DGSolver2D with CFL stepping.");
+  }
 
   return 0;
 }

@@ -7,6 +7,7 @@
 
 #include "dgsem/boundaries/2d/hyperbolic_boundary_2d.hpp"
 #include "dgsem/core/2d/field_2d.hpp"
+#include "dgsem/core/2d/mesh_cache_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
 #include "dgsem/equations/2d/equation_2d.hpp"
@@ -39,6 +40,7 @@ class DGSpatialOperator2D {
     return *hyperbolicBoundary_;
   }
   const VolumeIntegral2D& volumeIntegral() const noexcept { return *volumeIntegral_; }
+  const MeshComputationCache2D& meshCache() const noexcept { return meshCache_; }
 
   const Eigen::MatrixXd& physicalNodesX() const noexcept { return mesh_->x(); }
   const Eigen::MatrixXd& physicalNodesY() const noexcept { return mesh_->y(); }
@@ -62,6 +64,7 @@ class DGSpatialOperator2D {
   std::shared_ptr<HyperbolicNumericalFlux2D> numericalFlux_;
   std::shared_ptr<HyperbolicBoundaryCondition2D> hyperbolicBoundary_;
   std::shared_ptr<VolumeIntegral2D> volumeIntegral_;
+  MeshComputationCache2D meshCache_;
 };
 
 }  // namespace dgsem

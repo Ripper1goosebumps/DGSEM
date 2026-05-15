@@ -7,6 +7,7 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace dgsem {
 namespace {
@@ -65,6 +66,7 @@ DGSpatialOperator2D::DGSpatialOperator2D(
         "DGSpatialOperator2D mesh/reference mismatch in face nodes.");
   }
 
+  meshCache_ = buildMeshComputationCache2D(mesh_->topology());
   hyperbolicBoundary_->validateForEquation(equation());
 }
 
@@ -167,38 +169,31 @@ double DGSpatialOperator2D::estimateHyperbolicDt(const Field2D& state,
     throw std::invalid_argument("estimateHyperbolicDt requires cfl > 0.");
   }
 
-  const auto* structuredMesh = dynamic_cast<const CartesianQuadMesh2D*>(mesh_.get());
-  if (!structuredMesh) {
-    throw std::logic_error(
-        "estimateHyperbolicDt currently requires CartesianQuadMesh2D.");
-  }
-
   const double spectralScale = static_cast<double>(2 * reference_.degree() + 1);
-  const Eigen::Vector2d normalX = Eigen::Vector2d::UnitX();
-  const Eigen::Vector2d normalY = Eigen::Vector2d::UnitY();
-  double maxWaveSpeedX = 0.0;
-  double maxWaveSpeedY = 0.0;
+  double maxTransportScale = 0.0;
 
 #ifdef DGSEM_USE_OPENMP
-#pragma omp parallel for schedule(static) reduction(max : maxWaveSpeedX, maxWaveSpeedY)
+#pragma omp parallel for schedule(static) reduction(max : maxTransportScale)
 #endif
   for (int e = 0; e < numElements(); ++e) {
     for (int i = 0; i < numNodesPerElement(); ++i) {
       const Eigen::VectorXd nodalState = stateAtNode(state, i, e);
-      maxWaveSpeedX =
-          std::max(maxWaveSpeedX, equation().maxWaveSpeed(nodalState, nodalState, normalX));
-      maxWaveSpeedY =
-          std::max(maxWaveSpeedY, equation().maxWaveSpeed(nodalState, nodalState, normalY));
+      const Eigen::Vector2d rDirection(mesh_->rx()(i, e), mesh_->ry()(i, e));
+      const Eigen::Vector2d sDirection(mesh_->sx()(i, e), mesh_->sy()(i, e));
+      const double waveSpeedR =
+          equation().maxWaveSpeed(nodalState, nodalState, rDirection);
+      const double waveSpeedS =
+          equation().maxWaveSpeed(nodalState, nodalState, sDirection);
+      maxTransportScale =
+          std::max(maxTransportScale, 0.5 * (waveSpeedR + waveSpeedS));
     }
   }
 
-  const double transportScale =
-      maxWaveSpeedX / structuredMesh->dx() + maxWaveSpeedY / structuredMesh->dy();
-  if (transportScale == 0.0) {
+  if (maxTransportScale == 0.0) {
     return std::numeric_limits<double>::infinity();
   }
 
-  return cfl / (spectralScale * transportScale);
+  return cfl / (spectralScale * maxTransportScale);
 }
 
 Field2D DGSpatialOperator2D::computeHyperbolicRHS(const Field2D& U) const {
@@ -219,54 +214,94 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHS(const Field2D& U,
 
   Field2D rhs = volumeIntegral().computeVolumeRHS(reference_, *mesh_, equation(), U);
 
+  std::vector<Eigen::MatrixXd> faceFluxDeltas;
+  faceFluxDeltas.reserve(numVariables());
   for (int v = 0; v < numVariables(); ++v) {
-    Eigen::MatrixXd faceFluxDelta = Eigen::MatrixXd::Zero(faceRows, K);
-    DGSEM_OMP_PARALLEL_FOR
-    for (int e = 0; e < K; ++e) {
-      for (int localFace = 0; localFace < OrthonormalLegendre2D::kNumFaces; ++localFace) {
-        int neighborElement = mesh_->faceNeighbors()(localFace, e);
-        int neighborFace = mesh_->faceNeighborFaces()(localFace, e);
-        const bool isBoundaryFace = (neighborElement < 0);
+    faceFluxDeltas.emplace_back(Eigen::MatrixXd::Zero(faceRows, K));
+  }
 
-        for (int localNode = 0; localNode < nfp; ++localNode) {
-          const int faceRow = localFace * nfp + localNode;
-          const int interiorNode = faceNodeIndices(localFace, localNode);
-          const Eigen::VectorXd minusState = stateAtNode(U, interiorNode, e);
-          Eigen::VectorXd plusState = Eigen::VectorXd::Zero(numVariables());
-
-          if (isBoundaryFace) {
-            if (hyperbolicBoundary().isPeriodic()) {
-              std::tie(neighborElement, neighborFace) = periodicNeighborFace(e, localFace);
-              const int exteriorNode =
-                  faceNodeIndices(neighborFace, localNode);
-              plusState = stateAtNode(U, exteriorNode, neighborElement);
-            } else {
-              plusState = hyperbolicBoundary().exteriorState(
-                  equation(), boundaryFaceGeometry(e, localFace, localNode), minusState,
-                  time);
-            }
-          } else {
-            const int matchedLocalNode =
-                mesh_->faceNodeMatching(e, localFace, localNode);
-            const int exteriorNode = faceNodeIndices(neighborFace, matchedLocalNode);
-            plusState = stateAtNode(U, exteriorNode, neighborElement);
-          }
-
-          const Eigen::Vector2d normal(mesh_->faceNormalsX()(faceRow, e),
-                                       mesh_->faceNormalsY()(faceRow, e));
-          const Eigen::VectorXd interiorNormalFlux = equation().normalFlux(minusState, normal);
-          const Eigen::VectorXd faceNumericalFlux =
-              numericalFlux().evaluate(equation(), minusState, plusState, normal);
-          const double liftScale =
-              mesh_->faceJacobians()(faceRow, e) / mesh_->jacobians()(interiorNode, e);
-
-          faceFluxDelta(faceRow, e) =
-              (faceNumericalFlux(v) - interiorNormalFlux(v)) * liftScale;
-        }
-      }
+  const auto addFaceDelta = [&](int element, int localFace, int localNode,
+                                int volumeNode, const Eigen::VectorXd& state,
+                                const Eigen::VectorXd& numericalFlux) {
+    const int faceRow = localFace * nfp + localNode;
+    const Eigen::Vector2d normal(mesh_->faceNormalsX()(faceRow, element),
+                                 mesh_->faceNormalsY()(faceRow, element));
+    const Eigen::VectorXd interiorNormalFlux = equation().normalFlux(state, normal);
+    const double liftScale =
+        mesh_->faceJacobians()(faceRow, element) / mesh_->jacobians()(volumeNode, element);
+    for (int v = 0; v < numVariables(); ++v) {
+      faceFluxDeltas[v](faceRow, element) =
+          (numericalFlux(v) - interiorNormalFlux(v)) * liftScale;
     }
+  };
 
-    rhs.var(v) -= LIFT * faceFluxDelta;
+  DGSEM_OMP_PARALLEL_FOR
+  for (int interfaceIndex = 0;
+       interfaceIndex < static_cast<int>(meshCache_.interfaces.size());
+       ++interfaceIndex) {
+    const InterfaceCache2D& interfaceCache = meshCache_.interfaces[interfaceIndex];
+    const int primaryElement = interfaceCache.primaryElement;
+    const int secondaryElement = interfaceCache.secondaryElement;
+    const int primaryFace = interfaceCache.primaryLocalFace;
+    const int secondaryFace = interfaceCache.secondaryLocalFace;
+
+    for (int localNode = 0; localNode < nfp; ++localNode) {
+      const int primaryFaceRow = primaryFace * nfp + localNode;
+      const int primaryNode = faceNodeIndices(primaryFace, localNode);
+      const int secondaryLocalNode = interfaceCache.matchedSecondaryNode(localNode);
+      const int secondaryNode = faceNodeIndices(secondaryFace, secondaryLocalNode);
+
+      const Eigen::VectorXd primaryState = stateAtNode(U, primaryNode, primaryElement);
+      const Eigen::VectorXd secondaryState = stateAtNode(U, secondaryNode, secondaryElement);
+      const Eigen::Vector2d primaryNormal(mesh_->faceNormalsX()(primaryFaceRow, primaryElement),
+                                          mesh_->faceNormalsY()(primaryFaceRow, primaryElement));
+      const Eigen::VectorXd interfaceFlux =
+          numericalFlux().evaluate(equation(), primaryState, secondaryState, primaryNormal);
+
+      addFaceDelta(primaryElement, primaryFace, localNode, primaryNode, primaryState,
+                   interfaceFlux);
+      addFaceDelta(secondaryElement, secondaryFace, secondaryLocalNode, secondaryNode,
+                   secondaryState, -interfaceFlux);
+    }
+  }
+
+  DGSEM_OMP_PARALLEL_FOR
+  for (int boundaryIndex = 0;
+       boundaryIndex < static_cast<int>(meshCache_.boundaryFaces.size());
+       ++boundaryIndex) {
+    const BoundaryFaceCache2D& boundaryCache = meshCache_.boundaryFaces[boundaryIndex];
+    const int element = boundaryCache.element;
+    const int localFace = boundaryCache.localFace;
+
+    for (int localNode = 0; localNode < nfp; ++localNode) {
+      const int faceRow = localFace * nfp + localNode;
+      const int interiorNode = faceNodeIndices(localFace, localNode);
+      const Eigen::VectorXd minusState = stateAtNode(U, interiorNode, element);
+      Eigen::VectorXd plusState = Eigen::VectorXd::Zero(numVariables());
+
+      if (hyperbolicBoundary().isPeriodic()) {
+        const auto [neighborElement, neighborFace] =
+            periodicNeighborFace(element, localFace);
+        const int exteriorNode = faceNodeIndices(neighborFace, localNode);
+        plusState = stateAtNode(U, exteriorNode, neighborElement);
+      } else {
+        plusState = hyperbolicBoundary().exteriorState(
+            equation(), boundaryFaceGeometry(element, localFace, localNode), minusState,
+            time);
+      }
+
+      const Eigen::Vector2d normal(mesh_->faceNormalsX()(faceRow, element),
+                                   mesh_->faceNormalsY()(faceRow, element));
+      const Eigen::VectorXd faceNumericalFlux =
+          numericalFlux().evaluate(equation(), minusState, plusState, normal);
+
+      addFaceDelta(element, localFace, localNode, interiorNode, minusState,
+                   faceNumericalFlux);
+    }
+  }
+
+  for (int v = 0; v < numVariables(); ++v) {
+    rhs.var(v) -= LIFT * faceFluxDeltas[v];
   }
 
   return rhs;

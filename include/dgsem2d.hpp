@@ -1,7 +1,15 @@
 #pragma once
 
 #include "dgsem/core/2d/field_2d.hpp"
+#include "dgsem/core/2d/mesh_cache_2d.hpp"
+#include "dgsem/core/2d/mesh_geometry_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
+#include "dgsem/core/2d/mesh_topology_2d.hpp"
+#include "dgsem/core/2d/quad/cartesian_quad_mesh_2d.hpp"
+#include "dgsem/core/2d/quad/quad_geometry_2d.hpp"
+#include "dgsem/core/2d/quad/quad_mesh_generator_2d.hpp"
+#include "dgsem/core/2d/quad/quad_topology_builder_2d.hpp"
+#include "dgsem/core/2d/quad/unstructured_quad_mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
 #include "dgsem/boundaries/2d/euler_boundary_2d.hpp"
 #include "dgsem/boundaries/2d/hyperbolic_boundary_2d.hpp"

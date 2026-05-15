@@ -29,7 +29,13 @@ set(DGSEM1D_CORE_SOURCES
 set(DGSEM2D_CORE_SOURCES
   src/core/2d/reference_element_2d.cpp
   src/core/2d/field_2d.cpp
+  src/core/2d/mesh_cache_2d.cpp
   src/core/2d/mesh_2d.cpp
+  src/core/2d/quad/cartesian_quad_mesh_2d.cpp
+  src/core/2d/quad/quad_geometry_2d.cpp
+  src/core/2d/quad/quad_mesh_generator_2d.cpp
+  src/core/2d/quad/quad_topology_builder_2d.cpp
+  src/core/2d/quad/unstructured_quad_mesh_2d.cpp
 )
 
 set(DGSEM1D_EQUATION_SOURCES
