@@ -63,11 +63,12 @@ int main() {
 
   const dgsem::OrthonormalLegendre2D reference(3);
   auto mesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
-      0.0, 1.0, 0.0, 1.0, 6, 5, reference);
+      0.0, 1.0, 0.0, 1.0, 6, 5, reference,
+      dgsem::CartesianPeriodicFaces2D{true, true});
   const Eigen::Vector2d velocity(0.7, -0.25);
   auto equation = std::make_shared<dgsem::LinearAdvectionEquation2D>(velocity);
   auto flux = std::make_shared<dgsem::RusanovFlux2D>();
-  auto boundary = std::make_shared<dgsem::PeriodicHyperbolicBoundary2D>();
+  auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
   dgsem::DGSpatialOperator2D spatial(reference, mesh, equation, flux, boundary);
 
   const dgsem::Field2D constantState = spatial.sampleScalar(
@@ -113,8 +114,15 @@ int main() {
 
   {
     auto trackingBoundary = std::make_shared<TimeTrackingBoundary2D>();
-    dgsem::DGSpatialOperator2D nonPeriodicSpatial(reference, mesh, equation, flux,
-                                                  trackingBoundary);
+    auto trackingRegistry = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
+    trackingRegistry->registerBoundary("left", trackingBoundary)
+        .registerBoundary("right", trackingBoundary)
+        .registerBoundary("bottom", trackingBoundary)
+        .registerBoundary("top", trackingBoundary);
+    auto nonPeriodicMesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
+        0.0, 1.0, 0.0, 1.0, 6, 5, reference);
+    dgsem::DGSpatialOperator2D nonPeriodicSpatial(reference, nonPeriodicMesh, equation, flux,
+                                                  trackingRegistry);
     dgsem::Field2D state = nonPeriodicSpatial.sampleScalar(
         [](double x, double y) { return std::sin(x + y); });
     dgsem::RK4Integrator2D integrator;

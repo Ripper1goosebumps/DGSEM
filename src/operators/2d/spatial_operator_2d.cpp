@@ -12,10 +12,6 @@
 namespace dgsem {
 namespace {
 
-int structuredElementIndex(int i, int j, int numElementsX) {
-  return j * numElementsX + i;
-}
-
 Eigen::VectorXd stateAtNode(const Field2D& field, int node, int element) {
   Eigen::VectorXd state = Eigen::VectorXd::Zero(field.numVars());
   for (int v = 0; v < field.numVars(); ++v) {
@@ -30,7 +26,7 @@ DGSpatialOperator2D::DGSpatialOperator2D(
     OrthonormalLegendre2D reference, std::shared_ptr<Mesh2D> mesh,
     std::shared_ptr<HyperbolicEquation2D> hyperbolicEquation,
     std::shared_ptr<HyperbolicNumericalFlux2D> numericalFlux,
-    std::shared_ptr<HyperbolicBoundaryCondition2D> hyperbolicBoundary,
+    std::shared_ptr<HyperbolicBoundaryRegistry2D> hyperbolicBoundary,
     std::shared_ptr<VolumeIntegral2D> volumeIntegral)
     : reference_(std::move(reference)),
       mesh_(std::move(mesh)),
@@ -114,43 +110,13 @@ void DGSpatialOperator2D::validateField(const Field2D& U) const {
   }
 }
 
-std::pair<int, int> DGSpatialOperator2D::periodicNeighborFace(int element,
-                                                              int localFace) const {
-  const auto* structuredMesh = dynamic_cast<const CartesianQuadMesh2D*>(mesh_.get());
-  if (!structuredMesh) {
-    throw std::logic_error(
-        "Periodic boundary pairing currently requires CartesianQuadMesh2D.");
-  }
-
-  const int numElementsX = structuredMesh->numElementsX();
-  const int numElementsY = structuredMesh->numElementsY();
-  const int ex = element % numElementsX;
-  const int ey = element / numElementsX;
-
-  switch (localFace) {
-    case OrthonormalLegendre2D::kLeftFace:
-      return {structuredElementIndex(numElementsX - 1, ey, numElementsX),
-              OrthonormalLegendre2D::kRightFace};
-    case OrthonormalLegendre2D::kRightFace:
-      return {structuredElementIndex(0, ey, numElementsX),
-              OrthonormalLegendre2D::kLeftFace};
-    case OrthonormalLegendre2D::kBottomFace:
-      return {structuredElementIndex(ex, numElementsY - 1, numElementsX),
-              OrthonormalLegendre2D::kTopFace};
-    case OrthonormalLegendre2D::kTopFace:
-      return {structuredElementIndex(ex, 0, numElementsX),
-              OrthonormalLegendre2D::kBottomFace};
-    default:
-      throw std::out_of_range("Unknown localFace in periodicNeighborFace.");
-  }
-}
-
-HyperbolicFaceGeometry2D DGSpatialOperator2D::boundaryFaceGeometry(int element, int localFace,
-                                                                   int localNode) const {
+HyperbolicFaceGeometry2D DGSpatialOperator2D::boundaryFaceGeometry(
+    const BoundaryFaceCache2D& boundaryCache, int localNode) const {
+  const int element = boundaryCache.element;
+  const int localFace = boundaryCache.localFace;
   const int faceRow = localFace * numFaceNodes() + localNode;
   HyperbolicFaceGeometry2D geometry;
-  geometry.boundaryTag =
-      static_cast<Mesh2D::BoundaryTag>(mesh_->boundaryTags()(localFace, element));
+  geometry.boundaryName = boundaryCache.boundaryName;
   geometry.element = element;
   geometry.localFace = localFace;
   geometry.localNode = localNode;
@@ -277,18 +243,9 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHS(const Field2D& U,
       const int faceRow = localFace * nfp + localNode;
       const int interiorNode = faceNodeIndices(localFace, localNode);
       const Eigen::VectorXd minusState = stateAtNode(U, interiorNode, element);
-      Eigen::VectorXd plusState = Eigen::VectorXd::Zero(numVariables());
-
-      if (hyperbolicBoundary().isPeriodic()) {
-        const auto [neighborElement, neighborFace] =
-            periodicNeighborFace(element, localFace);
-        const int exteriorNode = faceNodeIndices(neighborFace, localNode);
-        plusState = stateAtNode(U, exteriorNode, neighborElement);
-      } else {
-        plusState = hyperbolicBoundary().exteriorState(
-            equation(), boundaryFaceGeometry(element, localFace, localNode), minusState,
-            time);
-      }
+      const Eigen::VectorXd plusState = hyperbolicBoundary().exteriorState(
+          equation(), boundaryFaceGeometry(boundaryCache, localNode), minusState,
+          time);
 
       const Eigen::Vector2d normal(mesh_->faceNormalsX()(faceRow, element),
                                    mesh_->faceNormalsY()(faceRow, element));

@@ -2,18 +2,21 @@
 
 #include "dgsem/core/2d/mesh_topology_2d.hpp"
 
+#include <string>
 #include <vector>
 
 namespace dgsem {
 
 struct InterfaceCache2D {
   int face = -1;
+  int secondaryFace = -1;
   int primaryElement = -1;
   int secondaryElement = -1;
   int primaryLocalFace = -1;
   int secondaryLocalFace = -1;
   int secondaryStartNode = 0;
   int secondaryNodeIncrement = 1;
+  bool periodic = false;
 
   bool hasReversedSecondaryNodes() const noexcept { return secondaryNodeIncrement < 0; }
 
@@ -26,7 +29,7 @@ struct BoundaryFaceCache2D {
   int face = -1;
   int element = -1;
   int localFace = -1;
-  int boundaryTag = 0;
+  std::string boundaryName;
 };
 
 struct MeshComputationCache2D {

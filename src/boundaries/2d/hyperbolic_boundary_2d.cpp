@@ -2,8 +2,9 @@
 
 #include "dgsem/equations/2d/equation_2d.hpp"
 
-#include <array>
+#include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace dgsem {
 
@@ -14,78 +15,66 @@ void validateNonNullBoundary(const std::shared_ptr<HyperbolicBoundaryCondition2D
   if (!boundary) {
     throw std::invalid_argument(std::string(context) + ": boundary pointer must be non-null.");
   }
-  if (boundary->isPeriodic()) {
-    throw std::invalid_argument(
-        std::string(context) +
-        ": periodic delegates are not supported inside TaggedHyperbolicBoundary2D.");
-  }
 }
 
 }  // namespace
 
-TaggedHyperbolicBoundary2D::TaggedHyperbolicBoundary2D(
-    std::shared_ptr<HyperbolicBoundaryCondition2D> leftBoundary,
-    std::shared_ptr<HyperbolicBoundaryCondition2D> rightBoundary,
-    std::shared_ptr<HyperbolicBoundaryCondition2D> bottomBoundary,
-    std::shared_ptr<HyperbolicBoundaryCondition2D> topBoundary)
-    : leftBoundary_(std::move(leftBoundary)),
-      rightBoundary_(std::move(rightBoundary)),
-      bottomBoundary_(std::move(bottomBoundary)),
-      topBoundary_(std::move(topBoundary)) {
-  validateNonNullBoundary(leftBoundary_, "TaggedHyperbolicBoundary2D(left)");
-  validateNonNullBoundary(rightBoundary_, "TaggedHyperbolicBoundary2D(right)");
-  validateNonNullBoundary(bottomBoundary_, "TaggedHyperbolicBoundary2D(bottom)");
-  validateNonNullBoundary(topBoundary_, "TaggedHyperbolicBoundary2D(top)");
-}
-
-const HyperbolicBoundaryCondition2D& TaggedHyperbolicBoundary2D::boundaryForTag(
-    Mesh2D::BoundaryTag boundaryTag) const {
-  switch (boundaryTag) {
-    case Mesh2D::kLeftBoundary:
-      return *leftBoundary_;
-    case Mesh2D::kRightBoundary:
-      return *rightBoundary_;
-    case Mesh2D::kBottomBoundary:
-      return *bottomBoundary_;
-    case Mesh2D::kTopBoundary:
-      return *topBoundary_;
-    default:
-      throw std::invalid_argument(
-          "TaggedHyperbolicBoundary2D requires a physical boundary tag.");
+HyperbolicBoundaryRegistry2D::HyperbolicBoundaryRegistry2D(
+    std::initializer_list<Entry> entries) {
+  for (const Entry& entry : entries) {
+    registerBoundary(entry.boundaryName, entry.boundary);
   }
 }
 
-void TaggedHyperbolicBoundary2D::validateForEquation(
-    const HyperbolicEquation2D& equation) const {
-  std::array<const HyperbolicBoundaryCondition2D*, 4> boundaries = {
-      leftBoundary_.get(), rightBoundary_.get(), bottomBoundary_.get(), topBoundary_.get()};
-  for (const auto* boundary : boundaries) {
-    boundary->validateForEquation(equation);
-  }
-}
-
-Eigen::VectorXd TaggedHyperbolicBoundary2D::exteriorState(
-    const HyperbolicEquation2D& equation, const HyperbolicFaceGeometry2D& faceGeometry,
-    const Eigen::VectorXd& interiorState, double time) const {
-  return boundaryForTag(faceGeometry.boundaryTag)
-      .exteriorState(equation, faceGeometry, interiorState, time);
-}
-
-void PeriodicHyperbolicBoundary2D::validateForEquation(
-    const HyperbolicEquation2D& equation) const {
-  if (equation.numVars() < 1) {
+HyperbolicBoundaryRegistry2D& HyperbolicBoundaryRegistry2D::registerBoundary(
+    std::string boundaryName,
+    std::shared_ptr<HyperbolicBoundaryCondition2D> boundary) {
+  if (boundaryName.empty()) {
     throw std::invalid_argument(
-        "PeriodicHyperbolicBoundary2D requires equation.numVars() >= 1.");
+        "HyperbolicBoundaryRegistry2D requires a non-empty boundary name.");
+  }
+  validateNonNullBoundary(boundary, "HyperbolicBoundaryRegistry2D");
+  if (hasBoundaryName(boundaryName)) {
+    throw std::invalid_argument("Duplicate boundary name in HyperbolicBoundaryRegistry2D.");
+  }
+  entriesByName_.emplace(std::move(boundaryName), std::move(boundary));
+  return *this;
+}
+
+bool HyperbolicBoundaryRegistry2D::hasBoundaryName(
+    const std::string& boundaryName) const {
+  return entriesByName_.find(boundaryName) != entriesByName_.end();
+}
+
+const HyperbolicBoundaryCondition2D& HyperbolicBoundaryRegistry2D::boundaryForName(
+    const std::string& boundaryName) const {
+  const auto it = entriesByName_.find(boundaryName);
+  if (it == entriesByName_.end()) {
+    throw std::invalid_argument("No boundary registered for name '" + boundaryName + "'.");
+  }
+  return *it->second;
+}
+
+void HyperbolicBoundaryRegistry2D::validateForEquation(
+    const HyperbolicEquation2D& equation) const {
+  std::set<const HyperbolicBoundaryCondition2D*> validated;
+  for (const auto& namedEntry : entriesByName_) {
+    const auto* boundary = namedEntry.second.get();
+    if (validated.insert(boundary).second) {
+      boundary->validateForEquation(equation);
+    }
   }
 }
 
-Eigen::VectorXd PeriodicHyperbolicBoundary2D::exteriorState(
+Eigen::VectorXd HyperbolicBoundaryRegistry2D::exteriorState(
     const HyperbolicEquation2D& equation, const HyperbolicFaceGeometry2D& faceGeometry,
     const Eigen::VectorXd& interiorState, double time) const {
-  (void)equation;
-  (void)faceGeometry;
-  (void)time;
-  return interiorState;
+  if (faceGeometry.boundaryName.empty()) {
+    throw std::invalid_argument("Boundary face has no boundary name.");
+  }
+
+  return boundaryForName(faceGeometry.boundaryName)
+      .exteriorState(equation, faceGeometry, interiorState, time);
 }
 
 }  // namespace dgsem

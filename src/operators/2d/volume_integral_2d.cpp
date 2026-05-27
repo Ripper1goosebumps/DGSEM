@@ -53,19 +53,6 @@ const EulerEquation2D& requireEulerEquation(const HyperbolicEquation2D& equation
   return *euler;
 }
 
-void validateAxisAlignedCartesianSubcells(const Mesh2D& mesh, const char* context) {
-  const auto* cartesianMesh = dynamic_cast<const CartesianQuadMesh2D*>(&mesh);
-  if (cartesianMesh == nullptr) {
-    throw std::logic_error(std::string(context) +
-                           " currently requires CartesianQuadMesh2D.");
-  }
-  if (mesh.sx().cwiseAbs().maxCoeff() > 1.0e-14 ||
-      mesh.ry().cwiseAbs().maxCoeff() > 1.0e-14) {
-    throw std::logic_error(std::string(context) +
-                           " currently requires axis-aligned elements.");
-  }
-}
-
 double logarithmicMean(double left, double right) {
   if (left <= 0.0 || right <= 0.0) {
     throw std::invalid_argument("logarithmicMean requires positive arguments.");
@@ -151,8 +138,6 @@ Field2D computeSubcellFiniteVolumeRHS(
     const HyperbolicEquation2D& equation, const HyperbolicNumericalFlux2D& numericalFlux,
     const Field2D& state) {
   validateShape(reference, mesh, equation, state);
-  validateAxisAlignedCartesianSubcells(mesh,
-                                       "VolumeIntegralShockCapturingHG2D low-order FV");
 
   const int numVars = equation.numVars();
   const int np = reference.numNodes();
@@ -167,68 +152,100 @@ Field2D computeSubcellFiniteVolumeRHS(
 
   DGSEM_OMP_PARALLEL_FOR
   for (int element = 0; element < numElements; ++element) {
-    std::vector<Eigen::VectorXd> fluxXInterfaces((np1d + 1) * np1d);
-    std::vector<Eigen::VectorXd> fluxYInterfaces(np1d * (np1d + 1));
+    std::vector<Eigen::VectorXd> fluxXAlongR((np1d + 1) * np1d);
+    std::vector<Eigen::VectorXd> fluxYAlongR((np1d + 1) * np1d);
+    std::vector<Eigen::VectorXd> fluxXAlongS(np1d * (np1d + 1));
+    std::vector<Eigen::VectorXd> fluxYAlongS(np1d * (np1d + 1));
 
-    auto xFlux = [&](int interfaceIndex, int j) -> Eigen::VectorXd& {
-      return fluxXInterfaces[j * (np1d + 1) + interfaceIndex];
+    auto xFluxR = [&](int interfaceIndex, int j) -> Eigen::VectorXd& {
+      return fluxXAlongR[j * (np1d + 1) + interfaceIndex];
     };
-    auto yFlux = [&](int i, int interfaceIndex) -> Eigen::VectorXd& {
-      return fluxYInterfaces[interfaceIndex * np1d + i];
+    auto yFluxR = [&](int interfaceIndex, int j) -> Eigen::VectorXd& {
+      return fluxYAlongR[j * (np1d + 1) + interfaceIndex];
+    };
+    auto xFluxS = [&](int i, int interfaceIndex) -> Eigen::VectorXd& {
+      return fluxXAlongS[interfaceIndex * np1d + i];
+    };
+    auto yFluxS = [&](int i, int interfaceIndex) -> Eigen::VectorXd& {
+      return fluxYAlongS[interfaceIndex * np1d + i];
     };
 
     for (int j = 0; j < np1d; ++j) {
       const Eigen::VectorXd leftBoundaryState =
           stateAtNode(state, tensorNodeIndex(0, j, np1d), element);
-      xFlux(0, j) = equation.normalFlux(leftBoundaryState, unitX);
+      xFluxR(0, j) = equation.fluxX(leftBoundaryState);
+      yFluxR(0, j) = equation.fluxY(leftBoundaryState);
+      validateFluxSize(xFluxR(0, j), numVars, "subcell FV r-boundary x flux");
+      validateFluxSize(yFluxR(0, j), numVars, "subcell FV r-boundary y flux");
 
       for (int i = 1; i < np1d; ++i) {
         const Eigen::VectorXd leftState =
             stateAtNode(state, tensorNodeIndex(i - 1, j, np1d), element);
         const Eigen::VectorXd rightState =
             stateAtNode(state, tensorNodeIndex(i, j, np1d), element);
-        xFlux(i, j) =
+        xFluxR(i, j) =
             numericalFlux.evaluate(equation, leftState, rightState, unitX);
-        validateFluxSize(xFlux(i, j), numVars, "subcell FV x flux");
+        yFluxR(i, j) =
+            numericalFlux.evaluate(equation, leftState, rightState, unitY);
+        validateFluxSize(xFluxR(i, j), numVars, "subcell FV r-interface x flux");
+        validateFluxSize(yFluxR(i, j), numVars, "subcell FV r-interface y flux");
       }
 
       const Eigen::VectorXd rightBoundaryState =
           stateAtNode(state, tensorNodeIndex(np1d - 1, j, np1d), element);
-      xFlux(np1d, j) = equation.normalFlux(rightBoundaryState, unitX);
+      xFluxR(np1d, j) = equation.fluxX(rightBoundaryState);
+      yFluxR(np1d, j) = equation.fluxY(rightBoundaryState);
+      validateFluxSize(xFluxR(np1d, j), numVars, "subcell FV r-boundary x flux");
+      validateFluxSize(yFluxR(np1d, j), numVars, "subcell FV r-boundary y flux");
     }
 
     for (int i = 0; i < np1d; ++i) {
       const Eigen::VectorXd bottomBoundaryState =
           stateAtNode(state, tensorNodeIndex(i, 0, np1d), element);
-      yFlux(i, 0) = equation.normalFlux(bottomBoundaryState, unitY);
+      xFluxS(i, 0) = equation.fluxX(bottomBoundaryState);
+      yFluxS(i, 0) = equation.fluxY(bottomBoundaryState);
+      validateFluxSize(xFluxS(i, 0), numVars, "subcell FV s-boundary x flux");
+      validateFluxSize(yFluxS(i, 0), numVars, "subcell FV s-boundary y flux");
 
       for (int j = 1; j < np1d; ++j) {
         const Eigen::VectorXd bottomState =
             stateAtNode(state, tensorNodeIndex(i, j - 1, np1d), element);
         const Eigen::VectorXd topState =
             stateAtNode(state, tensorNodeIndex(i, j, np1d), element);
-        yFlux(i, j) =
+        xFluxS(i, j) =
+            numericalFlux.evaluate(equation, bottomState, topState, unitX);
+        yFluxS(i, j) =
             numericalFlux.evaluate(equation, bottomState, topState, unitY);
-        validateFluxSize(yFlux(i, j), numVars, "subcell FV y flux");
+        validateFluxSize(xFluxS(i, j), numVars, "subcell FV s-interface x flux");
+        validateFluxSize(yFluxS(i, j), numVars, "subcell FV s-interface y flux");
       }
 
       const Eigen::VectorXd topBoundaryState =
           stateAtNode(state, tensorNodeIndex(i, np1d - 1, np1d), element);
-      yFlux(i, np1d) = equation.normalFlux(topBoundaryState, unitY);
+      xFluxS(i, np1d) = equation.fluxX(topBoundaryState);
+      yFluxS(i, np1d) = equation.fluxY(topBoundaryState);
+      validateFluxSize(xFluxS(i, np1d), numVars, "subcell FV s-boundary x flux");
+      validateFluxSize(yFluxS(i, np1d), numVars, "subcell FV s-boundary y flux");
     }
 
     for (int j = 0; j < np1d; ++j) {
       for (int i = 0; i < np1d; ++i) {
         const int node = tensorNodeIndex(i, j, np1d);
-        const Eigen::VectorXd xDifference =
-            (xFlux(i + 1, j) - xFlux(i, j)) / weights1D(i);
-        const Eigen::VectorXd yDifference =
-            (yFlux(i, j + 1) - yFlux(i, j)) / weights1D(j);
+        const Eigen::VectorXd fluxXDifferenceR =
+            (xFluxR(i + 1, j) - xFluxR(i, j)) / weights1D(i);
+        const Eigen::VectorXd fluxYDifferenceR =
+            (yFluxR(i + 1, j) - yFluxR(i, j)) / weights1D(i);
+        const Eigen::VectorXd fluxXDifferenceS =
+            (xFluxS(i, j + 1) - xFluxS(i, j)) / weights1D(j);
+        const Eigen::VectorXd fluxYDifferenceS =
+            (yFluxS(i, j + 1) - yFluxS(i, j)) / weights1D(j);
 
         for (int variable = 0; variable < numVars; ++variable) {
           rhs.var(variable)(node, element) =
-              -(mesh.rx()(node, element) * xDifference(variable) +
-                mesh.sy()(node, element) * yDifference(variable));
+              -(mesh.rx()(node, element) * fluxXDifferenceR(variable) +
+                mesh.sx()(node, element) * fluxXDifferenceS(variable) +
+                mesh.ry()(node, element) * fluxYDifferenceR(variable) +
+                mesh.sy()(node, element) * fluxYDifferenceS(variable));
         }
       }
     }

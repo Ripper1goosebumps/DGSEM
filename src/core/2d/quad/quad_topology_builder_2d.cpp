@@ -35,7 +35,21 @@ struct FaceRecord {
   int secondaryElement = -1;
   int primaryLocalFace = -1;
   int secondaryLocalFace = -1;
-  int boundaryTag = 0;
+  std::string boundaryName;
+};
+
+struct BoundaryEdgeRecord {
+  std::string name;
+};
+
+struct FaceEndpointCoordinates {
+  Eigen::Vector2d start = Eigen::Vector2d::Zero();
+  Eigen::Vector2d end = Eigen::Vector2d::Zero();
+};
+
+struct PeriodicFaceMatch {
+  int face = -1;
+  bool reversed = false;
 };
 
 EdgeKey makeEdgeKey(int a, int b) {
@@ -82,47 +96,139 @@ void validateBoundaryEdge(const QuadBoundaryEdge2D& edge, int numPoints) {
   if (edge.startNode == edge.endNode) {
     throw std::invalid_argument("Boundary edge cannot use the same point twice.");
   }
-  if (edge.boundaryTag == 0) {
-    throw std::invalid_argument("Boundary edge requires a nonzero boundary tag.");
+  if (edge.boundaryName.empty()) {
+    throw std::invalid_argument("Boundary edge requires a non-empty boundary name.");
   }
 }
 
-bool hasSameOrientation(int a0, int a1, int b0, int b1) {
-  return a0 == b0 && a1 == b1;
-}
-
-bool hasOppositeOrientation(int a0, int a1, int b0, int b1) {
-  return a0 == b1 && a1 == b0;
-}
-
-void assignInternalFaceMatching(MeshTopology2D& topology, int element, int localFace,
-                                int neighborElement, int neighborLocalFace,
-                                bool reversed) {
-  topology.faceNeighbors(localFace, element) = neighborElement;
-  topology.faceNeighborFaces(localFace, element) = neighborLocalFace;
-  topology.faceNodeOrientations(localFace, element) = reversed ? -1 : 1;
-
-  for (int localNode = 0; localNode < topology.numFaceNodes; ++localNode) {
-    const int matchingNode = reversed ? topology.numFaceNodes - 1 - localNode : localNode;
-    topology.faceNodeMatchings(localFace * topology.numFaceNodes + localNode, element) =
-        matchingNode;
+void validatePeriodicBoundarySpec(const MeshTopology2D& topology,
+                                  const PeriodicBoundaryPairSpec2D& spec) {
+  if (topology.empty()) {
+    throw std::invalid_argument("Cannot add periodic face pairs to an empty topology.");
+  }
+  if (spec.primaryBoundaryName.empty() || spec.secondaryBoundaryName.empty()) {
+    throw std::invalid_argument("Periodic face pairing requires non-empty boundary names.");
+  }
+  if (spec.tolerance <= 0.0) {
+    throw std::invalid_argument("Periodic face pair tolerance must be positive.");
+  }
+  if (topology.faceToNode.rows() < 2) {
+    throw std::invalid_argument("Periodic face pairing requires face endpoint storage.");
   }
 }
 
-void assignMatchingFromEdges(MeshTopology2D& topology, int element, int localFace,
-                             int localStart, int localEnd, int neighborElement,
-                             int neighborLocalFace, int neighborStart, int neighborEnd) {
-  if (hasSameOrientation(localStart, localEnd, neighborStart, neighborEnd)) {
-    assignInternalFaceMatching(topology, element, localFace, neighborElement,
-                               neighborLocalFace, false);
-    return;
+bool isPhysicalBoundaryFace(const MeshTopology2D& topology, int face) {
+  const int firstElement = topology.faceToElement(0, face);
+  const int secondElement = topology.faceToElement(1, face);
+  return (firstElement >= 0 && secondElement < 0) ||
+         (firstElement < 0 && secondElement >= 0);
+}
+
+int boundaryFaceOwner(const MeshTopology2D& topology, int face) {
+  const int firstElement = topology.faceToElement(0, face);
+  const int secondElement = topology.faceToElement(1, face);
+  if (firstElement >= 0 && secondElement < 0) {
+    return firstElement;
   }
-  if (hasOppositeOrientation(localStart, localEnd, neighborStart, neighborEnd)) {
-    assignInternalFaceMatching(topology, element, localFace, neighborElement,
-                               neighborLocalFace, true);
-    return;
+  if (firstElement < 0 && secondElement >= 0) {
+    return secondElement;
   }
-  throw std::logic_error("Internal face endpoints are inconsistent.");
+  throw std::invalid_argument("Periodic face pairing requires physical boundary faces.");
+}
+
+int findElementLocalFace(const MeshTopology2D& topology, int element, int face) {
+  for (int localFace = 0; localFace < topology.numFacesPerElement; ++localFace) {
+    if (topology.elementToFace(localFace, element) == face) {
+      return localFace;
+    }
+  }
+  throw std::invalid_argument("Periodic face pairing could not infer local face.");
+}
+
+std::vector<int> boundaryFacesWithName(const MeshTopology2D& topology,
+                                       const std::string& boundaryName) {
+  if (static_cast<int>(topology.faceBoundaryNames.size()) != topology.numFaces) {
+    throw std::invalid_argument("Periodic face pairing requires face-level boundary names.");
+  }
+
+  std::vector<int> faces;
+  for (int face = 0; face < topology.numFaces; ++face) {
+    if (topology.faceBoundaryNames[face] != boundaryName) {
+      continue;
+    }
+    if (!isPhysicalBoundaryFace(topology, face)) {
+      throw std::invalid_argument("Periodic boundary name appears on a non-boundary face.");
+    }
+    faces.push_back(face);
+  }
+  return faces;
+}
+
+void validateNodeForPeriodicPairing(const MeshTopology2D& topology, int node) {
+  if (node < 0 || node >= topology.numGlobalNodes) {
+    throw std::out_of_range("Periodic face pairing found an invalid face endpoint node.");
+  }
+}
+
+FaceEndpointCoordinates faceEndpointCoordinates(const MeshTopology2D& topology, int face) {
+  const int startNode = topology.faceToNode(0, face);
+  const int endNode = topology.faceToNode(1, face);
+  validateNodeForPeriodicPairing(topology, startNode);
+  validateNodeForPeriodicPairing(topology, endNode);
+
+  FaceEndpointCoordinates coordinates;
+  coordinates.start << topology.nodeX(startNode), topology.nodeY(startNode);
+  coordinates.end << topology.nodeX(endNode), topology.nodeY(endNode);
+  return coordinates;
+}
+
+bool pointsAreNear(const Eigen::Vector2d& a, const Eigen::Vector2d& b, double tolerance) {
+  return (a - b).cwiseAbs().maxCoeff() <= tolerance;
+}
+
+PeriodicFaceMatch matchSecondaryPeriodicFace(
+    const MeshTopology2D& topology, int primaryFace, const std::vector<int>& secondaryFaces,
+    const std::unordered_set<int>& usedSecondaryFaces,
+    const Eigen::Vector2d& primaryToSecondaryTranslation, double tolerance) {
+  const FaceEndpointCoordinates primary = faceEndpointCoordinates(topology, primaryFace);
+  const Eigen::Vector2d translatedStart = primary.start + primaryToSecondaryTranslation;
+  const Eigen::Vector2d translatedEnd = primary.end + primaryToSecondaryTranslation;
+
+  PeriodicFaceMatch match;
+  int numMatches = 0;
+  for (int secondaryFace : secondaryFaces) {
+    if (secondaryFace == primaryFace ||
+        usedSecondaryFaces.find(secondaryFace) != usedSecondaryFaces.end()) {
+      continue;
+    }
+
+    const FaceEndpointCoordinates secondary = faceEndpointCoordinates(topology, secondaryFace);
+    const bool sameOrientation =
+        pointsAreNear(translatedStart, secondary.start, tolerance) &&
+        pointsAreNear(translatedEnd, secondary.end, tolerance);
+    const bool reversedOrientation =
+        pointsAreNear(translatedStart, secondary.end, tolerance) &&
+        pointsAreNear(translatedEnd, secondary.start, tolerance);
+
+    if (sameOrientation) {
+      match.face = secondaryFace;
+      match.reversed = false;
+      ++numMatches;
+    }
+    if (reversedOrientation) {
+      match.face = secondaryFace;
+      match.reversed = true;
+      ++numMatches;
+    }
+  }
+
+  if (numMatches == 0) {
+    throw std::invalid_argument("Periodic boundary face could not be matched by translation.");
+  }
+  if (numMatches > 1) {
+    throw std::invalid_argument("Periodic boundary face has an ambiguous translation match.");
+  }
+  return match;
 }
 
 }  // namespace
@@ -142,12 +248,12 @@ MeshTopology2D UnstructuredQuadTopologyBuilder2D::build(
     throw std::invalid_argument("numFaceNodes must be >= 1.");
   }
 
-  std::unordered_map<EdgeKey, int, EdgeKeyHash> boundaryTags;
-  boundaryTags.reserve(boundaryEdges.size());
+  std::unordered_map<EdgeKey, BoundaryEdgeRecord, EdgeKeyHash> boundaryEdgesByKey;
+  boundaryEdgesByKey.reserve(boundaryEdges.size());
   for (const QuadBoundaryEdge2D& edge : boundaryEdges) {
     validateBoundaryEdge(edge, static_cast<int>(points.size()));
     const EdgeKey key = makeEdgeKey(edge.startNode, edge.endNode);
-    if (!boundaryTags.emplace(key, edge.boundaryTag).second) {
+    if (!boundaryEdgesByKey.emplace(key, BoundaryEdgeRecord{edge.boundaryName}).second) {
       throw std::invalid_argument("Duplicate boundary edge in quadrilateral topology input.");
     }
   }
@@ -201,19 +307,19 @@ MeshTopology2D UnstructuredQuadTopologyBuilder2D::build(
 
   for (FaceRecord& face : faces) {
     const EdgeKey key = makeEdgeKey(face.startNode, face.endNode);
-    const auto boundaryTag = boundaryTags.find(key);
-    if (boundaryTag != boundaryTags.end()) {
+    const auto boundaryEdge = boundaryEdgesByKey.find(key);
+    if (boundaryEdge != boundaryEdgesByKey.end()) {
       if (face.secondaryElement >= 0) {
         throw std::invalid_argument("Boundary edge input belongs to an interior face.");
       }
-      face.boundaryTag = boundaryTag->second;
+      face.boundaryName = boundaryEdge->second.name;
       usedBoundaryEdges.insert(key);
     } else if (face.secondaryElement < 0 && requireAllBoundaryFacesTagged) {
       throw std::invalid_argument("Boundary face is missing from boundary edge input.");
     }
   }
 
-  if (usedBoundaryEdges.size() != boundaryTags.size()) {
+  if (usedBoundaryEdges.size() != boundaryEdgesByKey.size()) {
     throw std::invalid_argument("Boundary edge input contains an edge not used by the mesh.");
   }
 
@@ -229,19 +335,9 @@ MeshTopology2D UnstructuredQuadTopologyBuilder2D::build(
   topology.elementToNode.setZero(4, topology.numElements);
   topology.faceToNode.setZero(2, topology.numFaces);
   topology.faceToElement = Eigen::MatrixXi::Constant(2, topology.numFaces, -1);
-  topology.faceBoundaryTags = Eigen::VectorXi::Zero(topology.numFaces);
+  topology.faceBoundaryNames.assign(topology.numFaces, "");
   topology.elementToFace =
       Eigen::MatrixXi::Constant(topology.numFacesPerElement, topology.numElements, -1);
-  topology.faceNeighbors =
-      Eigen::MatrixXi::Constant(topology.numFacesPerElement, topology.numElements, -1);
-  topology.faceNeighborFaces =
-      Eigen::MatrixXi::Constant(topology.numFacesPerElement, topology.numElements, -1);
-  topology.faceNodeMatchings = Eigen::MatrixXi::Constant(
-      topology.numFacesPerElement * topology.numFaceNodes, topology.numElements, -1);
-  topology.faceNodeOrientations =
-      Eigen::MatrixXi::Zero(topology.numFacesPerElement, topology.numElements);
-  topology.boundaryTags =
-      Eigen::MatrixXi::Zero(topology.numFacesPerElement, topology.numElements);
 
   for (int node = 0; node < topology.numGlobalNodes; ++node) {
     topology.nodeX(node) = points[node].x;
@@ -262,29 +358,64 @@ MeshTopology2D UnstructuredQuadTopologyBuilder2D::build(
     topology.faceToNode.col(face) << record.startNode, record.endNode;
     topology.faceToElement(0, face) = record.primaryElement;
     topology.faceToElement(1, face) = record.secondaryElement;
-    topology.faceBoundaryTags(face) = record.boundaryTag;
-
-    if (record.secondaryElement >= 0) {
-      const auto primaryEdges = localFaceNodes(elements[record.primaryElement]);
-      const auto secondaryEdges = localFaceNodes(elements[record.secondaryElement]);
-      const auto primaryEdge = primaryEdges[record.primaryLocalFace];
-      const auto secondaryEdge = secondaryEdges[record.secondaryLocalFace];
-
-      assignMatchingFromEdges(topology, record.primaryElement, record.primaryLocalFace,
-                              primaryEdge.first, primaryEdge.second,
-                              record.secondaryElement, record.secondaryLocalFace,
-                              secondaryEdge.first, secondaryEdge.second);
-      assignMatchingFromEdges(topology, record.secondaryElement, record.secondaryLocalFace,
-                              secondaryEdge.first, secondaryEdge.second,
-                              record.primaryElement, record.primaryLocalFace,
-                              primaryEdge.first, primaryEdge.second);
-    } else {
-      topology.boundaryTags(record.primaryLocalFace, record.primaryElement) =
-          record.boundaryTag;
+    if (record.secondaryElement < 0) {
+      topology.faceBoundaryNames[face] = record.boundaryName;
     }
   }
 
   return topology;
+}
+
+void UnstructuredQuadTopologyBuilder2D::addPeriodicFacePairsByTranslation(
+    MeshTopology2D& topology, const PeriodicBoundaryPairSpec2D& spec) {
+  validatePeriodicBoundarySpec(topology, spec);
+
+  const std::vector<int> primaryFaces =
+      boundaryFacesWithName(topology, spec.primaryBoundaryName);
+  const std::vector<int> secondaryFaces =
+      boundaryFacesWithName(topology, spec.secondaryBoundaryName);
+  if (primaryFaces.empty()) {
+    throw std::invalid_argument("Primary periodic boundary name has no boundary faces.");
+  }
+  if (secondaryFaces.empty()) {
+    throw std::invalid_argument("Secondary periodic boundary name has no boundary faces.");
+  }
+  if (primaryFaces.size() != secondaryFaces.size()) {
+    throw std::invalid_argument("Periodic boundary names must contain the same number of faces.");
+  }
+
+  std::unordered_set<int> usedSecondaryFaces;
+  usedSecondaryFaces.reserve(secondaryFaces.size());
+  for (int primaryFace : primaryFaces) {
+    const PeriodicFaceMatch match = matchSecondaryPeriodicFace(
+        topology, primaryFace, secondaryFaces, usedSecondaryFaces,
+        spec.primaryToSecondaryTranslation, spec.tolerance);
+    usedSecondaryFaces.insert(match.face);
+
+    PeriodicFacePair2D pair;
+    pair.primaryFace = primaryFace;
+    pair.secondaryFace = match.face;
+    pair.primaryElement = boundaryFaceOwner(topology, primaryFace);
+    pair.secondaryElement = boundaryFaceOwner(topology, match.face);
+    pair.primaryLocalFace = findElementLocalFace(topology, pair.primaryElement, primaryFace);
+    pair.secondaryLocalFace = findElementLocalFace(topology, pair.secondaryElement, match.face);
+    pair.secondaryStartNode = match.reversed ? topology.numFaceNodes - 1 : 0;
+    pair.secondaryNodeIncrement = match.reversed ? -1 : 1;
+    pair.translation = spec.primaryToSecondaryTranslation;
+    topology.periodicFacePairs.push_back(pair);
+  }
+}
+
+void UnstructuredQuadTopologyBuilder2D::addPeriodicFacePairsByTranslation(
+    MeshTopology2D& topology, const std::string& primaryBoundaryName,
+    const std::string& secondaryBoundaryName,
+    const Eigen::Vector2d& primaryToSecondaryTranslation, double tolerance) {
+  PeriodicBoundaryPairSpec2D spec;
+  spec.primaryBoundaryName = primaryBoundaryName;
+  spec.secondaryBoundaryName = secondaryBoundaryName;
+  spec.primaryToSecondaryTranslation = primaryToSecondaryTranslation;
+  spec.tolerance = tolerance;
+  addPeriodicFacePairsByTranslation(topology, spec);
 }
 
 }  // namespace dgsem

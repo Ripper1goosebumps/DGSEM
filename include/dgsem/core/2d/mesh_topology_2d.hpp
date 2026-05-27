@@ -2,6 +2,7 @@
 
 #include <Eigen/Dense>
 
+#include <string>
 #include <vector>
 
 namespace dgsem {
@@ -23,7 +24,7 @@ struct MeshFace2D {
   int secondaryElement = -1;
   int primaryLocalFace = -1;
   int secondaryLocalFace = -1;
-  int boundaryTag = 0;
+  std::string boundaryName;
   bool secondaryNodesReversed = false;
 
   bool isBoundary() const noexcept { return secondaryElement < 0; }
@@ -34,6 +35,18 @@ struct MeshElement2D {
   ElementType2D type = ElementType2D::kQuadrilateral;
   std::vector<int> nodeIds;
   std::vector<int> faceIds;
+};
+
+struct PeriodicFacePair2D {
+  int primaryFace = -1;
+  int secondaryFace = -1;
+  int primaryElement = -1;
+  int secondaryElement = -1;
+  int primaryLocalFace = -1;
+  int secondaryLocalFace = -1;
+  int secondaryStartNode = 0;
+  int secondaryNodeIncrement = 1;
+  Eigen::Vector2d translation = Eigen::Vector2d::Zero();
 };
 
 struct MeshTopology2D {
@@ -48,13 +61,9 @@ struct MeshTopology2D {
   Eigen::MatrixXi elementToNode;
   Eigen::MatrixXi faceToNode;
   Eigen::MatrixXi faceToElement;
-  Eigen::VectorXi faceBoundaryTags;
   Eigen::MatrixXi elementToFace;
-  Eigen::MatrixXi faceNeighbors;
-  Eigen::MatrixXi faceNeighborFaces;
-  Eigen::MatrixXi faceNodeMatchings;
-  Eigen::MatrixXi faceNodeOrientations;
-  Eigen::MatrixXi boundaryTags;
+  std::vector<std::string> faceBoundaryNames;
+  std::vector<PeriodicFacePair2D> periodicFacePairs;
 
   bool empty() const noexcept { return numElements == 0; }
 };

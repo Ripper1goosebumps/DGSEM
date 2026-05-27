@@ -111,10 +111,11 @@ int main() {
 
   const dgsem::OrthonormalLegendre2D reference(N);
   auto mesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
-      xLeft, xRight, yBottom, yTop, Nx, Ny, reference);
+      xLeft, xRight, yBottom, yTop, Nx, Ny, reference,
+      dgsem::CartesianPeriodicFaces2D{true, true});
   auto equation = std::make_shared<dgsem::LinearAdvectionEquation2D>(velocity);
   auto flux = std::make_shared<dgsem::RusanovFlux2D>();
-  auto boundary = std::make_shared<dgsem::PeriodicHyperbolicBoundary2D>();
+  auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
 
   dgsem::DGSpatialOperator2D spatial(reference, mesh, equation, flux, boundary);
   auto integrator = std::make_shared<dgsem::RK4Integrator2D>();

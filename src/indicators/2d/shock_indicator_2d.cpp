@@ -1,5 +1,6 @@
 #include "dgsem/indicators/2d/shock_indicator_2d.hpp"
 
+#include "dgsem/core/2d/mesh_cache_2d.hpp"
 #include "dgsem/equations/2d/euler_2d.hpp"
 #include "dgsem/utils/parallel.hpp"
 
@@ -180,17 +181,13 @@ Eigen::VectorXd HennemannGassnerShockIndicator2D::computeAlpha(
 Eigen::VectorXd HennemannGassnerShockIndicator2D::applySmoothing(
     const Mesh2D& mesh, const Eigen::VectorXd& alpha) const {
   Eigen::VectorXd smoothed = alpha;
+  const MeshComputationCache2D cache = buildMeshComputationCache2D(mesh.topology());
 
-  for (int element = 0; element < mesh.numElements(); ++element) {
-    for (int localFace = 0; localFace < OrthonormalLegendre2D::kNumFaces;
-         ++localFace) {
-      const int neighbor = mesh.faceNeighbors()(localFace, element);
-      if (neighbor < 0) {
-        continue;
-      }
-      smoothed(element) =
-          std::max(smoothed(element), 0.5 * alpha(neighbor));
-    }
+  for (const InterfaceCache2D& interface : cache.interfaces) {
+    smoothed(interface.primaryElement) =
+        std::max(smoothed(interface.primaryElement), 0.5 * alpha(interface.secondaryElement));
+    smoothed(interface.secondaryElement) =
+        std::max(smoothed(interface.secondaryElement), 0.5 * alpha(interface.primaryElement));
   }
 
   return smoothed;

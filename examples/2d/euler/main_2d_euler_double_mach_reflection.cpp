@@ -248,9 +248,14 @@ int main(int argc, char* argv[]) {
   auto surfaceFlux = std::make_shared<dgsem::RusanovFlux2D>();
   auto rightBoundary = std::make_shared<dgsem::SupersonicOutflowEulerBoundary2D>();
   auto wallBoundary = std::make_shared<dgsem::SlipWallEulerBoundary2D>();
-  auto boundary = std::make_shared<dgsem::DoubleMachReflectionBoundary2D>(
+  auto doubleMachBoundary = std::make_shared<dgsem::DoubleMachReflectionBoundary2D>(
       kPreShockState, kPostShockState, kInitialShockFootX, kShockAngleRadians,
       kShockMachNumber, rightBoundary, wallBoundary);
+  auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
+  boundary->registerBoundary("left", doubleMachBoundary)
+      .registerBoundary("right", doubleMachBoundary)
+      .registerBoundary("bottom", doubleMachBoundary)
+      .registerBoundary("top", doubleMachBoundary);
   auto volumeFlux = std::make_shared<dgsem::EulerRanochaFlux2D>();
   const dgsem::HennemannGassnerShockIndicator2D shockIndicator(
       kHgAlphaMax, kHgAlphaMin, kHgAlphaSmooth,

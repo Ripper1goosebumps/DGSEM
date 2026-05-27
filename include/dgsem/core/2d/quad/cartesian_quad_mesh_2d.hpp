@@ -9,11 +9,17 @@
 
 namespace dgsem {
 
+struct CartesianPeriodicFaces2D {
+  bool x = false;
+  bool y = false;
+};
+
 class CartesianQuadMesh2D final : public Mesh2D {
  public:
   CartesianQuadMesh2D(double xMin, double xMax, double yMin, double yMax,
                       int numElementsX, int numElementsY,
-                      const OrthonormalLegendre2D& reference);
+                      const OrthonormalLegendre2D& reference,
+                      CartesianPeriodicFaces2D periodicFaces = {});
 
   int numElements() const noexcept override;
   int numGlobalNodes() const noexcept override;

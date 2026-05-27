@@ -74,10 +74,10 @@ double runCase(int degree, int numElementsPerDirection) {
   const dgsem::OrthonormalLegendre2D reference(degree);
   auto mesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
       kXLeft, kXRight, kYBottom, kYTop, numElementsPerDirection,
-      numElementsPerDirection, reference);
+      numElementsPerDirection, reference, dgsem::CartesianPeriodicFaces2D{true, true});
   auto equation = std::make_shared<dgsem::LinearAdvectionEquation2D>(kVelocity);
   auto flux = std::make_shared<dgsem::RusanovFlux2D>();
-  auto boundary = std::make_shared<dgsem::PeriodicHyperbolicBoundary2D>();
+  auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
 
   dgsem::DGSpatialOperator2D spatial(reference, mesh, equation, flux, boundary);
   auto integrator = std::make_shared<dgsem::RK4Integrator2D>();

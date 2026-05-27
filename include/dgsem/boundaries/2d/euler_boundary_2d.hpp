@@ -17,10 +17,7 @@ class SupersonicInflowEulerBoundary2D final : public HyperbolicBoundaryCondition
  public:
   using HyperbolicBoundaryCondition2D::exteriorState;
 
-  SupersonicInflowEulerBoundary2D(EulerPrimitiveState2D leftState,
-                                  EulerPrimitiveState2D rightState,
-                                  EulerPrimitiveState2D bottomState,
-                                  EulerPrimitiveState2D topState);
+  explicit SupersonicInflowEulerBoundary2D(EulerPrimitiveState2D state);
 
   std::string name() const override { return "EulerSupersonicInflow2D"; }
   void validateForEquation(const HyperbolicEquation2D& equation) const override;
@@ -29,10 +26,7 @@ class SupersonicInflowEulerBoundary2D final : public HyperbolicBoundaryCondition
       const Eigen::VectorXd& interiorState, double time) const override;
 
  private:
-  EulerPrimitiveState2D leftState_;
-  EulerPrimitiveState2D rightState_;
-  EulerPrimitiveState2D bottomState_;
-  EulerPrimitiveState2D topState_;
+  EulerPrimitiveState2D state_;
 };
 
 class SupersonicOutflowEulerBoundary2D final : public HyperbolicBoundaryCondition2D {
@@ -50,10 +44,7 @@ class SubsonicInflowEulerBoundary2D final : public HyperbolicBoundaryCondition2D
  public:
   using HyperbolicBoundaryCondition2D::exteriorState;
 
-  SubsonicInflowEulerBoundary2D(EulerPrimitiveState2D leftState,
-                                EulerPrimitiveState2D rightState,
-                                EulerPrimitiveState2D bottomState,
-                                EulerPrimitiveState2D topState);
+  explicit SubsonicInflowEulerBoundary2D(EulerPrimitiveState2D state);
 
   std::string name() const override { return "EulerSubsonicInflow2D"; }
   void validateForEquation(const HyperbolicEquation2D& equation) const override;
@@ -62,18 +53,14 @@ class SubsonicInflowEulerBoundary2D final : public HyperbolicBoundaryCondition2D
       const Eigen::VectorXd& interiorState, double time) const override;
 
  private:
-  EulerPrimitiveState2D leftState_;
-  EulerPrimitiveState2D rightState_;
-  EulerPrimitiveState2D bottomState_;
-  EulerPrimitiveState2D topState_;
+  EulerPrimitiveState2D state_;
 };
 
 class SubsonicOutflowEulerBoundary2D final : public HyperbolicBoundaryCondition2D {
  public:
   using HyperbolicBoundaryCondition2D::exteriorState;
 
-  SubsonicOutflowEulerBoundary2D(double leftPressure, double rightPressure,
-                                 double bottomPressure, double topPressure);
+  explicit SubsonicOutflowEulerBoundary2D(double pressure);
 
   std::string name() const override { return "EulerSubsonicOutflow2D"; }
   void validateForEquation(const HyperbolicEquation2D& equation) const override;
@@ -82,10 +69,7 @@ class SubsonicOutflowEulerBoundary2D final : public HyperbolicBoundaryCondition2
       const Eigen::VectorXd& interiorState, double time) const override;
 
  private:
-  double leftPressure_ = 0.0;
-  double rightPressure_ = 0.0;
-  double bottomPressure_ = 0.0;
-  double topPressure_ = 0.0;
+  double pressure_ = 0.0;
 };
 
 class SlipWallEulerBoundary2D final : public HyperbolicBoundaryCondition2D {

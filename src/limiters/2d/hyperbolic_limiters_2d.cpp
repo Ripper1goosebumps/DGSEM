@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace dgsem {
 
@@ -31,22 +32,6 @@ double cellAverage(const Eigen::VectorXd& quadratureWeights,
   }
   return (quadratureWeights.array() * jacobians.array() * nodalValues.array()).sum() /
          measure;
-}
-
-double minmod(double a, double b, double c) {
-  if ((a > 0.0 && b > 0.0 && c > 0.0) || (a < 0.0 && b < 0.0 && c < 0.0)) {
-    const double sign = a > 0.0 ? 1.0 : -1.0;
-    return sign * std::min({std::abs(a), std::abs(b), std::abs(c)});
-  }
-  return 0.0;
-}
-
-double modifiedMinmod(double value, double leftJump, double rightJump,
-                      double tvbThreshold) {
-  if (std::abs(value) <= tvbThreshold) {
-    return value;
-  }
-  return minmod(value, leftJump, rightJump);
 }
 
 const EulerEquation2D& requireEulerEquation(const DGSpatialOperator2D& spatial,
@@ -107,43 +92,18 @@ double findPressureTheta(const EulerEquation2D& equation,
   return low;
 }
 
-std::pair<int, int> periodicNeighborFace(const CartesianQuadMesh2D& mesh, int element,
-                                         int localFace) {
-  const int numElementsX = mesh.numElementsX();
-  const int numElementsY = mesh.numElementsY();
-  const int ex = element % numElementsX;
-  const int ey = element / numElementsX;
-
-  switch (localFace) {
-    case OrthonormalLegendre2D::kLeftFace:
-      return {(numElementsX - 1) + ey * numElementsX, OrthonormalLegendre2D::kRightFace};
-    case OrthonormalLegendre2D::kRightFace:
-      return {ey * numElementsX, OrthonormalLegendre2D::kLeftFace};
-    case OrthonormalLegendre2D::kBottomFace:
-      return {ex + (numElementsY - 1) * numElementsX, OrthonormalLegendre2D::kTopFace};
-    case OrthonormalLegendre2D::kTopFace:
-      return {ex, OrthonormalLegendre2D::kBottomFace};
-    default:
-      throw std::out_of_range("Unknown localFace in periodicNeighborFace.");
-  }
-}
-
-int neighborElement(const DGSpatialOperator2D& spatial, int element, int localFace) {
-  int neighbor = spatial.mesh().faceNeighbors()(localFace, element);
-  if (neighbor >= 0) {
-    return neighbor;
-  }
-
-  if (spatial.hyperbolicBoundary().isPeriodic()) {
-    const auto* mesh = dynamic_cast<const CartesianQuadMesh2D*>(&spatial.mesh());
-    if (!mesh) {
-      throw std::logic_error(
-          "TVBMinmodLimiter2D periodic pairing currently requires CartesianQuadMesh2D.");
+std::vector<std::vector<int>> buildInterfaceNeighborLists(
+    const DGSpatialOperator2D& spatial, int numElements) {
+  std::vector<std::vector<int>> neighbors(numElements);
+  for (const InterfaceCache2D& interface : spatial.meshCache().interfaces) {
+    if (interface.primaryElement < 0 || interface.primaryElement >= numElements ||
+        interface.secondaryElement < 0 || interface.secondaryElement >= numElements) {
+      throw std::runtime_error("TVBMinmodLimiter2D: interface element out of range.");
     }
-    return periodicNeighborFace(*mesh, element, localFace).first;
+    neighbors[interface.primaryElement].push_back(interface.secondaryElement);
+    neighbors[interface.secondaryElement].push_back(interface.primaryElement);
   }
-
-  return element;
+  return neighbors;
 }
 
 Eigen::Vector2d cellCenter(const DGSpatialOperator2D& spatial, int element,
@@ -160,18 +120,6 @@ Eigen::Vector2d cellCenter(const DGSpatialOperator2D& spatial, int element,
       (weightedMeasure.array() * spatial.physicalNodesY().col(element).array()).sum() /
       measure;
   return Eigen::Vector2d(xCenter, yCenter);
-}
-
-Eigen::Vector2d cellWidths(const DGSpatialOperator2D& spatial, int element) {
-  const auto leftFace = spatial.mesh().faceGeometry(element, OrthonormalLegendre2D::kLeftFace);
-  const auto rightFace = spatial.mesh().faceGeometry(element, OrthonormalLegendre2D::kRightFace);
-  const auto bottomFace =
-      spatial.mesh().faceGeometry(element, OrthonormalLegendre2D::kBottomFace);
-  const auto topFace = spatial.mesh().faceGeometry(element, OrthonormalLegendre2D::kTopFace);
-
-  const double hx = rightFace.x.mean() - leftFace.x.mean();
-  const double hy = topFace.y.mean() - bottomFace.y.mean();
-  return Eigen::Vector2d(hx, hy);
 }
 
 Eigen::Vector2d fitLinearSlopes(const DGSpatialOperator2D& spatial, const Field2D& state,
@@ -200,6 +148,33 @@ Eigen::Vector2d fitLinearSlopes(const DGSpatialOperator2D& spatial, const Field2
   }
 
   return system.colPivHouseholderQr().solve(rhs);
+}
+
+double limiterLengthScale(const Eigen::VectorXd& weightedMeasure) {
+  const double measure = weightedMeasure.sum();
+  if (measure <= 0.0) {
+    throw std::runtime_error("TVBMinmodLimiter2D: cell measure must be positive.");
+  }
+  return std::sqrt(measure);
+}
+
+double limiterTheta(const Eigen::VectorXd& deviations, double lowerDeviation,
+                    double upperDeviation, double tvbThreshold) {
+  double theta = 1.0;
+  for (int node = 0; node < deviations.size(); ++node) {
+    const double deviation = deviations(node);
+    if (std::abs(deviation) <= tvbThreshold) {
+      continue;
+    }
+
+    if (deviation > upperDeviation + kLimiterTolerance) {
+      theta = std::min(theta, upperDeviation / deviation);
+    } else if (deviation < lowerDeviation - kLimiterTolerance) {
+      theta = std::min(theta, lowerDeviation / deviation);
+    }
+  }
+
+  return std::clamp(theta, 0.0, 1.0);
 }
 
 }  // namespace
@@ -247,6 +222,8 @@ void TVBMinmodLimiter2D::apply(const DGSpatialOperator2D& spatial,
   const int numElements = state.numElements();
   const int numVariables = state.numVars();
   const Eigen::VectorXd& quadratureWeights = spatial.reference().weights();
+  const std::vector<std::vector<int>> neighborElements =
+      buildInterfaceNeighborLists(spatial, numElements);
 
   std::vector<Eigen::VectorXd> cellAverages;
   cellAverages.reserve(numVariables);
@@ -260,23 +237,11 @@ void TVBMinmodLimiter2D::apply(const DGSpatialOperator2D& spatial,
   }
 
   for (int element = 0; element < numElements; ++element) {
-    const int leftElement =
-        neighborElement(spatial, element, OrthonormalLegendre2D::kLeftFace);
-    const int rightElement =
-        neighborElement(spatial, element, OrthonormalLegendre2D::kRightFace);
-    const int bottomElement =
-        neighborElement(spatial, element, OrthonormalLegendre2D::kBottomFace);
-    const int topElement =
-        neighborElement(spatial, element, OrthonormalLegendre2D::kTopFace);
-
     const Eigen::VectorXd weightedMeasure =
         quadratureWeights.array() * spatial.mesh().jacobians().col(element).array();
     const Eigen::Vector2d center = cellCenter(spatial, element, weightedMeasure);
-    const Eigen::Vector2d widths = cellWidths(spatial, element);
-    const double hx = widths(0);
-    const double hy = widths(1);
-    const double threshold =
-        tvbConstant_ * std::max(hx, hy) * std::max(hx, hy);
+    const double lengthScale = limiterLengthScale(weightedMeasure);
+    const double threshold = tvbConstant_ * lengthScale * lengthScale;
 
     const Eigen::VectorXd centeredX =
         spatial.physicalNodesX().col(element).array() - center(0);
@@ -285,31 +250,30 @@ void TVBMinmodLimiter2D::apply(const DGSpatialOperator2D& spatial,
 
     for (int variable = 0; variable < numVariables; ++variable) {
       const double average = cellAverages[variable](element);
-      const double leftJump = average - cellAverages[variable](leftElement);
-      const double rightJump = cellAverages[variable](rightElement) - average;
-      const double bottomJump = average - cellAverages[variable](bottomElement);
-      const double topJump = cellAverages[variable](topElement) - average;
+      double minNeighborAverage = average;
+      double maxNeighborAverage = average;
+      for (const int neighbor : neighborElements[element]) {
+        minNeighborAverage =
+            std::min(minNeighborAverage, cellAverages[variable](neighbor));
+        maxNeighborAverage =
+            std::max(maxNeighborAverage, cellAverages[variable](neighbor));
+      }
 
       const Eigen::Vector2d rawSlopes = fitLinearSlopes(
           spatial, state, variable, element, average, center, weightedMeasure);
-      const double rawXDeviation = 0.5 * hx * rawSlopes(0);
-      const double rawYDeviation = 0.5 * hy * rawSlopes(1);
+      const Eigen::VectorXd rawDeviations =
+          rawSlopes(0) * centeredX + rawSlopes(1) * centeredY;
+      const double theta =
+          limiterTheta(rawDeviations, minNeighborAverage - average,
+                       maxNeighborAverage - average, threshold);
 
-      const double limitedXDeviation =
-          modifiedMinmod(rawXDeviation, leftJump, rightJump, threshold);
-      const double limitedYDeviation =
-          modifiedMinmod(rawYDeviation, bottomJump, topJump, threshold);
-
-      if (std::abs(limitedXDeviation - rawXDeviation) < kLimiterTolerance &&
-          std::abs(limitedYDeviation - rawYDeviation) < kLimiterTolerance) {
+      if (theta > 1.0 - kLimiterTolerance) {
         continue;
       }
 
-      const double limitedSlopeX = 2.0 * limitedXDeviation / hx;
-      const double limitedSlopeY = 2.0 * limitedYDeviation / hy;
       state.var(variable).col(element) =
           average * Eigen::VectorXd::Ones(state.numNodesPerElement()) +
-          limitedSlopeX * centeredX + limitedSlopeY * centeredY;
+          theta * rawDeviations;
     }
   }
 }

@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -14,6 +15,28 @@ Eigen::Vector4d nodalState(const dgsem::Field2D& field, int node, int element) {
     state(variable) = field.var(variable)(node, element);
   }
   return state;
+}
+
+std::shared_ptr<dgsem::UnstructuredQuadMesh2D> makeDistortedQuadMesh(
+    const dgsem::OrthonormalLegendre2D& reference) {
+  const std::vector<dgsem::MeshPoint2D> points = {
+      {0.0, 0.0}, {1.0, 0.1}, {2.0, 0.0},
+      {0.2, 1.0}, {1.1, 1.15}, {2.0, 0.9}};
+  const std::vector<dgsem::QuadElementNodes2D> elements = {
+      {0, 1, 4, 3},
+      {1, 2, 5, 4},
+  };
+  const std::vector<dgsem::QuadBoundaryEdge2D> boundaryEdges = {
+      {0, 1, "farfield"},
+      {1, 2, "farfield"},
+      {2, 5, "farfield"},
+      {5, 4, "farfield"},
+      {4, 3, "farfield"},
+      {3, 0, "farfield"},
+  };
+
+  return std::make_shared<dgsem::UnstructuredQuadMesh2D>(
+      points, elements, boundaryEdges, reference);
 }
 
 }  // namespace
@@ -89,6 +112,42 @@ int main() {
   for (int variable = 0; variable < rhs.numVars(); ++variable) {
     require(rhs.var(variable).allFinite(),
             "VolumeIntegralShockCapturingHG2D should return finite RHS values.");
+  }
+
+  auto distortedMesh = makeDistortedQuadMesh(reference);
+  require(distortedMesh->sx().cwiseAbs().maxCoeff() > 1.0e-8 ||
+              distortedMesh->ry().cwiseAbs().maxCoeff() > 1.0e-8,
+          "Distorted HG regression mesh should exercise non-Cartesian metrics.");
+
+  dgsem::Field2D distortedState(4, reference.numNodes(), distortedMesh->numElements());
+  for (int element = 0; element < distortedMesh->numElements(); ++element) {
+    for (int node = 0; node < reference.numNodes(); ++node) {
+      for (int variable = 0; variable < 4; ++variable) {
+        distortedState.var(variable)(node, element) = baseState(variable);
+      }
+    }
+  }
+  for (int node = 0; node < reference.numNodes(); ++node) {
+    const double density =
+        1.0 + 0.2 * reference.vandermonde()(node, highestMode);
+    const Eigen::Vector4d conservative =
+        equation.primitiveToConservative(density, 0.0, 0.0, 1.0);
+    for (int variable = 0; variable < 4; ++variable) {
+      distortedState.var(variable)(node, 0) = conservative(variable);
+    }
+  }
+
+  const Eigen::VectorXd distortedAlpha =
+      indicatorSmooth.computeAlpha(reference, *distortedMesh, equation, distortedState);
+  require(distortedAlpha.maxCoeff() > 0.0,
+          "Distorted HG regression state should activate low-order FV blending.");
+
+  const dgsem::Field2D distortedRhs =
+      hgVolumeIntegral.computeVolumeRHS(reference, *distortedMesh, equation,
+                                        distortedState);
+  for (int variable = 0; variable < distortedRhs.numVars(); ++variable) {
+    require(distortedRhs.var(variable).allFinite(),
+            "VolumeIntegralShockCapturingHG2D should support distorted quadrilateral meshes.");
   }
 
   return 0;

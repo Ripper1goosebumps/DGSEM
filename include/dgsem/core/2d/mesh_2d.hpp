@@ -5,18 +5,13 @@
 
 #include <Eigen/Dense>
 
+#include <string>
+#include <vector>
+
 namespace dgsem {
 
 class Mesh2D {
  public:
-  enum BoundaryTag {
-    kInteriorBoundary = 0,
-    kLeftBoundary = 1,
-    kRightBoundary = 2,
-    kBottomBoundary = 3,
-    kTopBoundary = 4,
-  };
-
   virtual ~Mesh2D() = default;
 
   virtual int numElements() const noexcept = 0;
@@ -32,19 +27,10 @@ class Mesh2D {
   const Eigen::MatrixXi& elementToNode() const noexcept { return topology().elementToNode; }
   const Eigen::MatrixXi& faceToNode() const noexcept { return topology().faceToNode; }
   const Eigen::MatrixXi& faceToElement() const noexcept { return topology().faceToElement; }
-  const Eigen::VectorXi& faceBoundaryTags() const noexcept { return topology().faceBoundaryTags; }
   const Eigen::MatrixXi& elementToFace() const noexcept { return topology().elementToFace; }
-  const Eigen::MatrixXi& faceNeighbors() const noexcept { return topology().faceNeighbors; }
-  const Eigen::MatrixXi& faceNeighborFaces() const noexcept {
-    return topology().faceNeighborFaces;
+  const std::vector<std::string>& faceBoundaryNames() const noexcept {
+    return topology().faceBoundaryNames;
   }
-  const Eigen::MatrixXi& faceNodeMatchings() const noexcept {
-    return topology().faceNodeMatchings;
-  }
-  const Eigen::MatrixXi& faceNodeOrientations() const noexcept {
-    return topology().faceNodeOrientations;
-  }
-  const Eigen::MatrixXi& boundaryTags() const noexcept { return topology().boundaryTags; }
 
   virtual const Eigen::MatrixXd& x() const noexcept = 0;
   virtual const Eigen::MatrixXd& y() const noexcept = 0;
@@ -63,18 +49,6 @@ class Mesh2D {
   virtual const Eigen::MatrixXd& faceNormalsY() const noexcept = 0;
   virtual const Eigen::MatrixXd& faceJacobians() const noexcept = 0;
   virtual FaceGeometry2D faceGeometry(int element, int localFace) const = 0;
-
-  int faceNodeMatching(int element, int localFace, int localNode) const noexcept {
-    return faceNodeMatchings()(localFace * numFaceNodes() + localNode, element);
-  }
-
-  int faceNodeOrientation(int element, int localFace) const noexcept {
-    return faceNodeOrientations()(localFace, element);
-  }
-
-  bool faceNodesAreReversed(int element, int localFace) const noexcept {
-    return faceNodeOrientation(element, localFace) < 0;
-  }
 };
 
 }  // namespace dgsem

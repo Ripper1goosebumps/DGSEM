@@ -4,13 +4,15 @@
 
 #include <cmath>
 #include <memory>
+#include <string>
+#include <utility>
 
 namespace {
 
-dgsem::HyperbolicFaceGeometry2D makeFaceGeometry(dgsem::Mesh2D::BoundaryTag tag,
+dgsem::HyperbolicFaceGeometry2D makeFaceGeometry(std::string name,
                                                  const Eigen::Vector2d& normal) {
   dgsem::HyperbolicFaceGeometry2D geometry;
-  geometry.boundaryTag = tag;
+  geometry.boundaryName = std::move(name);
   geometry.outwardNormal = normal;
   return geometry;
 }
@@ -26,12 +28,11 @@ int main() {
   const dgsem::EulerEquation2D equation(gamma);
 
   const dgsem::SupersonicInflowEulerBoundary2D supersonicInflow(
-      {1.1, 2.0, 0.1, 1.0}, {0.9, -1.0, 0.2, 0.8}, {1.3, 0.0, 1.5, 1.2},
-      {1.4, 0.3, -0.6, 1.1});
+      {1.1, 2.0, 0.1, 1.0});
   supersonicInflow.validateForEquation(equation);
 
   const Eigen::Vector4d leftState = supersonicInflow.exteriorState(
-      equation, makeFaceGeometry(dgsem::Mesh2D::kLeftBoundary, Eigen::Vector2d(-1.0, 0.0)),
+      equation, makeFaceGeometry("inflow", Eigen::Vector2d(-1.0, 0.0)),
       Eigen::Vector4d::Zero());
   const Eigen::Vector4d leftPrimitive = equation.conservativeToPrimitive(leftState);
   requireNear(leftPrimitive(0), 1.1, 1.0e-14,
@@ -43,8 +44,10 @@ int main() {
   requireNear(leftPrimitive(3), 1.0, 1.0e-14,
               "SupersonicInflowEulerBoundary2D left pressure mismatch.");
 
-  const Eigen::Vector4d topState = supersonicInflow.exteriorState(
-      equation, makeFaceGeometry(dgsem::Mesh2D::kTopBoundary, Eigen::Vector2d(0.0, 1.0)),
+  const dgsem::SupersonicInflowEulerBoundary2D supersonicTopInflow(
+      {1.4, 0.3, -0.6, 1.1});
+  const Eigen::Vector4d topState = supersonicTopInflow.exteriorState(
+      equation, makeFaceGeometry("top_inflow", Eigen::Vector2d(0.0, 1.0)),
       Eigen::Vector4d::Zero());
   const Eigen::Vector4d topPrimitive = equation.conservativeToPrimitive(topState);
   requireNear(topPrimitive(0), 1.4, 1.0e-14,
@@ -60,7 +63,7 @@ int main() {
       equation.primitiveToConservative(1.2, 2.0, -0.5, 1.0);
   const dgsem::SlipWallEulerBoundary2D slipWall;
   const Eigen::Vector4d reflectedTopState = slipWall.exteriorState(
-      equation, makeFaceGeometry(dgsem::Mesh2D::kTopBoundary, Eigen::Vector2d(0.0, 1.0)),
+      equation, makeFaceGeometry("top", Eigen::Vector2d(0.0, 1.0)),
       interiorWallState);
   const Eigen::Vector4d reflectedTopPrimitive =
       equation.conservativeToPrimitive(reflectedTopState);
@@ -75,7 +78,7 @@ int main() {
 
   const dgsem::ReflectingWallEulerBoundary2D reflectingWall;
   const Eigen::Vector4d reflectedLeftState = reflectingWall.exteriorState(
-      equation, makeFaceGeometry(dgsem::Mesh2D::kLeftBoundary, Eigen::Vector2d(-1.0, 0.0)),
+      equation, makeFaceGeometry("left", Eigen::Vector2d(-1.0, 0.0)),
       interiorWallState);
   const Eigen::Vector4d reflectedLeftPrimitive =
       equation.conservativeToPrimitive(reflectedLeftState);
@@ -87,10 +90,9 @@ int main() {
   const Eigen::Vector4d interiorSubsonicState =
       equation.primitiveToConservative(1.2, 0.5, 0.2, 1.0);
   const dgsem::SubsonicInflowEulerBoundary2D subsonicInflow(
-      {0.9, 1.0, 0.25, 0.8}, {0.95, -0.4, 0.3, 0.7}, {1.0, 0.1, 0.8, 0.9},
-      {1.1, -0.2, -0.6, 0.85});
+      {0.9, 1.0, 0.25, 0.8});
   const Eigen::Vector4d subsonicLeftState = subsonicInflow.exteriorState(
-      equation, makeFaceGeometry(dgsem::Mesh2D::kLeftBoundary, Eigen::Vector2d(-1.0, 0.0)),
+      equation, makeFaceGeometry("left", Eigen::Vector2d(-1.0, 0.0)),
       interiorSubsonicState);
   const Eigen::Vector4d subsonicLeftPrimitive =
       equation.conservativeToPrimitive(subsonicLeftState);
@@ -109,9 +111,9 @@ int main() {
   requireNear(subsonicLeftPrimitive(3), expectedLeftPressure, 1.0e-12,
               "SubsonicInflowEulerBoundary2D pressure mismatch.");
 
-  const dgsem::SubsonicOutflowEulerBoundary2D subsonicOutflow(0.95, 0.9, 0.85, 0.8);
+  const dgsem::SubsonicOutflowEulerBoundary2D subsonicOutflow(0.8);
   const Eigen::Vector4d subsonicTopState = subsonicOutflow.exteriorState(
-      equation, makeFaceGeometry(dgsem::Mesh2D::kTopBoundary, Eigen::Vector2d(0.0, 1.0)),
+      equation, makeFaceGeometry("top", Eigen::Vector2d(0.0, 1.0)),
       interiorSubsonicState);
   const Eigen::Vector4d subsonicTopPrimitive =
       equation.conservativeToPrimitive(subsonicTopState);
@@ -123,35 +125,59 @@ int main() {
           "SubsonicOutflowEulerBoundary2D should keep density positive.");
 
   auto leftBoundary = std::make_shared<dgsem::SupersonicInflowEulerBoundary2D>(
-      dgsem::EulerPrimitiveState2D{2.0, 0.0, 0.0, 1.0},
-      dgsem::EulerPrimitiveState2D{2.0, 0.0, 0.0, 1.0},
-      dgsem::EulerPrimitiveState2D{2.0, 0.0, 0.0, 1.0},
       dgsem::EulerPrimitiveState2D{2.0, 0.0, 0.0, 1.0});
   auto rightBoundary = std::make_shared<dgsem::SupersonicOutflowEulerBoundary2D>();
   auto bottomBoundary = std::make_shared<dgsem::SlipWallEulerBoundary2D>();
-  auto topBoundary = std::make_shared<dgsem::SubsonicOutflowEulerBoundary2D>(0.9, 0.9, 0.9, 0.9);
-  const dgsem::TaggedHyperbolicBoundary2D taggedBoundary(
-      leftBoundary, rightBoundary, bottomBoundary, topBoundary);
-  taggedBoundary.validateForEquation(equation);
+  auto topBoundary = std::make_shared<dgsem::SubsonicOutflowEulerBoundary2D>(0.9);
+  dgsem::HyperbolicBoundaryRegistry2D namedBoundary;
+  namedBoundary.registerBoundary("inflow", leftBoundary)
+      .registerBoundary("outflow", rightBoundary)
+      .registerBoundary("wall", bottomBoundary)
+      .registerBoundary("pressure_outflow", topBoundary);
+  namedBoundary.validateForEquation(equation);
 
-  const Eigen::Vector4d taggedLeftState = taggedBoundary.exteriorState(
-      equation, makeFaceGeometry(dgsem::Mesh2D::kLeftBoundary, Eigen::Vector2d(-1.0, 0.0)),
+  const Eigen::Vector4d taggedLeftState = namedBoundary.exteriorState(
+      equation, makeFaceGeometry("inflow", Eigen::Vector2d(-1.0, 0.0)),
       interiorSubsonicState);
   const Eigen::Vector4d taggedLeftPrimitive =
       equation.conservativeToPrimitive(taggedLeftState);
   requireNear(taggedLeftPrimitive(0), 2.0, 1.0e-14,
-              "TaggedHyperbolicBoundary2D should dispatch left boundary.");
+              "HyperbolicBoundaryRegistry2D should dispatch named inflow boundary.");
 
-  const Eigen::Vector4d taggedBottomState = taggedBoundary.exteriorState(
-      equation,
-      makeFaceGeometry(dgsem::Mesh2D::kBottomBoundary, Eigen::Vector2d(0.0, -1.0)),
+  const Eigen::Vector4d taggedBottomState = namedBoundary.exteriorState(
+      equation, makeFaceGeometry("wall", Eigen::Vector2d(0.0, -1.0)),
       interiorSubsonicState);
   const Eigen::Vector4d taggedBottomPrimitive =
       equation.conservativeToPrimitive(taggedBottomState);
   requireNear(taggedBottomPrimitive(1), 0.5, 1.0e-14,
-              "TaggedHyperbolicBoundary2D should preserve tangential x velocity on bottom wall.");
+              "HyperbolicBoundaryRegistry2D should preserve tangential x velocity on bottom wall.");
   requireNear(taggedBottomPrimitive(2), -0.2, 1.0e-14,
-              "TaggedHyperbolicBoundary2D should dispatch wall reflection on bottom boundary.");
+              "HyperbolicBoundaryRegistry2D should dispatch wall reflection by name.");
+
+  dgsem::HyperbolicBoundaryRegistry2D boundaryRegistry;
+  boundaryRegistry.registerBoundary(
+      "slip_wall", std::make_shared<dgsem::SlipWallEulerBoundary2D>());
+  boundaryRegistry.registerBoundary(
+      "farfield", std::make_shared<dgsem::SupersonicOutflowEulerBoundary2D>());
+  boundaryRegistry.validateForEquation(equation);
+  require(boundaryRegistry.hasBoundaryName("slip_wall") &&
+              boundaryRegistry.hasBoundaryName("farfield"),
+          "HyperbolicBoundaryRegistry2D should store boundary names.");
+
+  const Eigen::Vector4d registryWallState = boundaryRegistry.exteriorState(
+      equation, makeFaceGeometry("slip_wall", Eigen::Vector2d(0.0, 1.0)),
+      interiorWallState);
+  const Eigen::Vector4d registryWallPrimitive =
+      equation.conservativeToPrimitive(registryWallState);
+  requireNear(registryWallPrimitive(2), 0.5, 1.0e-14,
+              "HyperbolicBoundaryRegistry2D should dispatch named boundaries.");
+
+  dgsem::HyperbolicFaceGeometry2D namedFallbackGeometry =
+      makeFaceGeometry("farfield", Eigen::Vector2d(1.0, 0.0));
+  const Eigen::Vector4d registryOutflowState = boundaryRegistry.exteriorState(
+      equation, namedFallbackGeometry, interiorSubsonicState);
+  requireNear((registryOutflowState - interiorSubsonicState).norm(), 0.0, 1.0e-14,
+              "HyperbolicBoundaryRegistry2D should dispatch by boundary name.");
 
   const dgsem::DoubleMachReflectionBoundary2D doubleMachBoundary(
       {1.4, 0.0, 0.0, 1.0},
@@ -160,7 +186,7 @@ int main() {
   doubleMachBoundary.validateForEquation(equation);
 
   dgsem::HyperbolicFaceGeometry2D fixedTopGeometry =
-      makeFaceGeometry(dgsem::Mesh2D::kTopBoundary, Eigen::Vector2d(0.0, 1.0));
+      makeFaceGeometry("top", Eigen::Vector2d(0.0, 1.0));
   fixedTopGeometry.coordinate = Eigen::Vector2d(1.0, 1.0);
   const Eigen::Vector4d dmrTopPreState = doubleMachBoundary.exteriorState(
       equation, fixedTopGeometry, interiorSubsonicState, 0.0);
@@ -170,7 +196,7 @@ int main() {
               "DoubleMachReflectionBoundary2D should return pre-shock state ahead of the top shock.");
 
   dgsem::HyperbolicFaceGeometry2D movingTopGeometry =
-      makeFaceGeometry(dgsem::Mesh2D::kTopBoundary, Eigen::Vector2d(0.0, 1.0));
+      makeFaceGeometry("top", Eigen::Vector2d(0.0, 1.0));
   movingTopGeometry.coordinate = Eigen::Vector2d(1.0, 1.0);
   const Eigen::Vector4d dmrTopPostState = doubleMachBoundary.exteriorState(
       equation, movingTopGeometry, interiorSubsonicState, 0.1);
@@ -180,7 +206,7 @@ int main() {
               "DoubleMachReflectionBoundary2D should move the top shock with time.");
 
   dgsem::HyperbolicFaceGeometry2D bottomShockGeometry =
-      makeFaceGeometry(dgsem::Mesh2D::kBottomBoundary, Eigen::Vector2d(0.0, -1.0));
+      makeFaceGeometry("bottom", Eigen::Vector2d(0.0, -1.0));
   bottomShockGeometry.coordinate = Eigen::Vector2d(0.1, 0.0);
   const Eigen::Vector4d dmrBottomPostState = doubleMachBoundary.exteriorState(
       equation, bottomShockGeometry, interiorWallState, 0.0);
@@ -190,7 +216,7 @@ int main() {
               "DoubleMachReflectionBoundary2D should use post-shock state left of the fixed shock foot split.");
 
   dgsem::HyperbolicFaceGeometry2D bottomWallGeometry =
-      makeFaceGeometry(dgsem::Mesh2D::kBottomBoundary, Eigen::Vector2d(0.0, -1.0));
+      makeFaceGeometry("bottom", Eigen::Vector2d(0.0, -1.0));
   bottomWallGeometry.coordinate = Eigen::Vector2d(0.3, 0.0);
   const Eigen::Vector4d dmrBottomWallState = doubleMachBoundary.exteriorState(
       equation, bottomWallGeometry, interiorWallState, 0.0);
@@ -211,7 +237,7 @@ int main() {
               "DoubleMachReflectionBoundary2D bottom wall reflection should not switch to inflow later.");
 
   dgsem::HyperbolicFaceGeometry2D rightGeometry =
-      makeFaceGeometry(dgsem::Mesh2D::kRightBoundary, Eigen::Vector2d(1.0, 0.0));
+      makeFaceGeometry("right", Eigen::Vector2d(1.0, 0.0));
   rightGeometry.coordinate = Eigen::Vector2d(4.0, 0.6);
   const Eigen::Vector4d dmrRightState = doubleMachBoundary.exteriorState(
       equation, rightGeometry, interiorSubsonicState, 0.05);

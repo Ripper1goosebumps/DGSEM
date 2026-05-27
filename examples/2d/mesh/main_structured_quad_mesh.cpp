@@ -24,7 +24,7 @@ void writeStructuredMeshSvg(const std::filesystem::path& outputPath,
   const auto& nodeX = mesh.nodeX();
   const auto& nodeY = mesh.nodeY();
   const auto& faceToNode = mesh.faceToNode();
-  const auto& faceBoundaryTags = mesh.faceBoundaryTags();
+  const auto& faceBoundaryNames = mesh.faceBoundaryNames();
 
   const double xMin = mesh.xMin();
   const double xMax = mesh.xMax();
@@ -77,7 +77,7 @@ void writeStructuredMeshSvg(const std::filesystem::path& outputPath,
     const double x2 = mapX(nodeX(nodeB));
     const double y2 = mapY(nodeY(nodeB));
 
-    const bool isBoundary = (faceBoundaryTags(face) != dgsem::Mesh2D::kInteriorBoundary);
+    const bool isBoundary = !faceBoundaryNames[face].empty();
     const double strokeWidth = isBoundary ? 1.8 : 1.05;
     out << "  <line x1=\"" << x1 << "\" y1=\"" << y1 << "\" x2=\"" << x2
         << "\" y2=\"" << y2 << "\" stroke=\"#111827\" stroke-width=\""

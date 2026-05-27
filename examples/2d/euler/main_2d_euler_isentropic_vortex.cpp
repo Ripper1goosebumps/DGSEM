@@ -221,10 +221,11 @@ void writeMetadataCsv(const std::filesystem::path& path,
 int main() {
   const dgsem::OrthonormalLegendre2D reference(kDegree);
   auto mesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
-      kXLeft, kXRight, kYBottom, kYTop, kNumElementsX, kNumElementsY, reference);
+      kXLeft, kXRight, kYBottom, kYTop, kNumElementsX, kNumElementsY, reference,
+      dgsem::CartesianPeriodicFaces2D{true, true});
   auto equation = std::make_shared<dgsem::EulerEquation2D>(kGamma);
   auto surfaceFlux = std::make_shared<dgsem::RusanovFlux2D>();
-  auto boundary = std::make_shared<dgsem::PeriodicHyperbolicBoundary2D>();
+  auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
   auto volumeFlux = std::make_shared<dgsem::EulerRanochaFlux2D>();
   auto volumeIntegral =
       std::make_shared<dgsem::FluxDifferencingVolumeIntegral2D>(volumeFlux);

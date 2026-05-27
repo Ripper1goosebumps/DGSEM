@@ -2,17 +2,17 @@
 
 #include <Eigen/Dense>
 
+#include <initializer_list>
+#include <map>
 #include <memory>
 #include <string>
-
-#include "dgsem/core/2d/mesh_2d.hpp"
 
 namespace dgsem {
 
 class HyperbolicEquation2D;
 
 struct HyperbolicFaceGeometry2D {
-  Mesh2D::BoundaryTag boundaryTag = Mesh2D::kInteriorBoundary;
+  std::string boundaryName;
   int element = -1;
   int localFace = -1;
   int localNode = -1;
@@ -26,7 +26,6 @@ class HyperbolicBoundaryCondition2D {
   virtual ~HyperbolicBoundaryCondition2D() = default;
 
   virtual std::string name() const = 0;
-  virtual bool isPeriodic() const noexcept { return false; }
   virtual void validateForEquation(const HyperbolicEquation2D& equation) const = 0;
   Eigen::VectorXd exteriorState(const HyperbolicEquation2D& equation,
                                 const HyperbolicFaceGeometry2D& faceGeometry,
@@ -38,53 +37,34 @@ class HyperbolicBoundaryCondition2D {
       const Eigen::VectorXd& interiorState, double time) const = 0;
 };
 
-class TaggedHyperbolicBoundary2D final : public HyperbolicBoundaryCondition2D {
+class HyperbolicBoundaryRegistry2D final : public HyperbolicBoundaryCondition2D {
  public:
+  struct Entry {
+    std::string boundaryName;
+    std::shared_ptr<HyperbolicBoundaryCondition2D> boundary;
+  };
+
   using HyperbolicBoundaryCondition2D::exteriorState;
 
-  TaggedHyperbolicBoundary2D(std::shared_ptr<HyperbolicBoundaryCondition2D> leftBoundary,
-                             std::shared_ptr<HyperbolicBoundaryCondition2D> rightBoundary,
-                             std::shared_ptr<HyperbolicBoundaryCondition2D> bottomBoundary,
-                             std::shared_ptr<HyperbolicBoundaryCondition2D> topBoundary);
+  HyperbolicBoundaryRegistry2D() = default;
+  HyperbolicBoundaryRegistry2D(std::initializer_list<Entry> entries);
 
-  std::string name() const override { return "TaggedBoundary2D"; }
+  HyperbolicBoundaryRegistry2D& registerBoundary(
+      std::string boundaryName,
+      std::shared_ptr<HyperbolicBoundaryCondition2D> boundary);
+
+  bool hasBoundaryName(const std::string& boundaryName) const;
+  const HyperbolicBoundaryCondition2D& boundaryForName(
+      const std::string& boundaryName) const;
+
+  std::string name() const override { return "BoundaryRegistry2D"; }
   void validateForEquation(const HyperbolicEquation2D& equation) const override;
   Eigen::VectorXd exteriorState(
       const HyperbolicEquation2D& equation, const HyperbolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorState, double time) const override;
-
-  const HyperbolicBoundaryCondition2D& leftBoundary() const noexcept {
-    return *leftBoundary_;
-  }
-  const HyperbolicBoundaryCondition2D& rightBoundary() const noexcept {
-    return *rightBoundary_;
-  }
-  const HyperbolicBoundaryCondition2D& bottomBoundary() const noexcept {
-    return *bottomBoundary_;
-  }
-  const HyperbolicBoundaryCondition2D& topBoundary() const noexcept {
-    return *topBoundary_;
-  }
 
  private:
-  const HyperbolicBoundaryCondition2D& boundaryForTag(Mesh2D::BoundaryTag boundaryTag) const;
-
-  std::shared_ptr<HyperbolicBoundaryCondition2D> leftBoundary_;
-  std::shared_ptr<HyperbolicBoundaryCondition2D> rightBoundary_;
-  std::shared_ptr<HyperbolicBoundaryCondition2D> bottomBoundary_;
-  std::shared_ptr<HyperbolicBoundaryCondition2D> topBoundary_;
-};
-
-class PeriodicHyperbolicBoundary2D final : public HyperbolicBoundaryCondition2D {
- public:
-  using HyperbolicBoundaryCondition2D::exteriorState;
-
-  std::string name() const override { return "Periodic"; }
-  bool isPeriodic() const noexcept override { return true; }
-  void validateForEquation(const HyperbolicEquation2D& equation) const override;
-  Eigen::VectorXd exteriorState(
-      const HyperbolicEquation2D& equation, const HyperbolicFaceGeometry2D& faceGeometry,
-      const Eigen::VectorXd& interiorState, double time) const override;
+  std::map<std::string, std::shared_ptr<HyperbolicBoundaryCondition2D>> entriesByName_;
 };
 
 }  // namespace dgsem

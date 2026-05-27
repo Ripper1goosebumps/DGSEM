@@ -22,8 +22,7 @@ class DGSpatialOperator2D {
                       std::shared_ptr<Mesh2D> mesh,
                       std::shared_ptr<HyperbolicEquation2D> hyperbolicEquation,
                       std::shared_ptr<HyperbolicNumericalFlux2D> numericalFlux,
-                      std::shared_ptr<HyperbolicBoundaryCondition2D> hyperbolicBoundary =
-                          std::make_shared<PeriodicHyperbolicBoundary2D>(),
+                      std::shared_ptr<HyperbolicBoundaryRegistry2D> hyperbolicBoundary,
                       std::shared_ptr<VolumeIntegral2D> volumeIntegral =
                           std::make_shared<StandardVolumeIntegral2D>());
 
@@ -36,7 +35,7 @@ class DGSpatialOperator2D {
   const Mesh2D& mesh() const noexcept { return *mesh_; }
   const HyperbolicEquation2D& equation() const noexcept { return *hyperbolicEquation_; }
   const HyperbolicNumericalFlux2D& numericalFlux() const noexcept { return *numericalFlux_; }
-  const HyperbolicBoundaryCondition2D& hyperbolicBoundary() const noexcept {
+  const HyperbolicBoundaryRegistry2D& hyperbolicBoundary() const noexcept {
     return *hyperbolicBoundary_;
   }
   const VolumeIntegral2D& volumeIntegral() const noexcept { return *volumeIntegral_; }
@@ -54,15 +53,14 @@ class DGSpatialOperator2D {
 
  private:
   void validateField(const Field2D& U) const;
-  std::pair<int, int> periodicNeighborFace(int element, int localFace) const;
-  HyperbolicFaceGeometry2D boundaryFaceGeometry(int element, int localFace,
+  HyperbolicFaceGeometry2D boundaryFaceGeometry(const BoundaryFaceCache2D& boundaryCache,
                                                 int localNode) const;
 
   OrthonormalLegendre2D reference_;
   std::shared_ptr<Mesh2D> mesh_;
   std::shared_ptr<HyperbolicEquation2D> hyperbolicEquation_;
   std::shared_ptr<HyperbolicNumericalFlux2D> numericalFlux_;
-  std::shared_ptr<HyperbolicBoundaryCondition2D> hyperbolicBoundary_;
+  std::shared_ptr<HyperbolicBoundaryRegistry2D> hyperbolicBoundary_;
   std::shared_ptr<VolumeIntegral2D> volumeIntegral_;
   MeshComputationCache2D meshCache_;
 };

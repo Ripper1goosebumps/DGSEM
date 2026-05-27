@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -68,16 +69,52 @@ std::shared_ptr<dgsem::UnstructuredQuadMesh2D> makeUnstructuredQuadMesh(
       {4, 5, 8, 7},
   };
   const std::vector<dgsem::QuadBoundaryEdge2D> boundaryEdges = {
-      {0, 1, dgsem::Mesh2D::kBottomBoundary},
-      {1, 2, dgsem::Mesh2D::kBottomBoundary},
-      {2, 5, dgsem::Mesh2D::kRightBoundary},
-      {5, 8, dgsem::Mesh2D::kRightBoundary},
-      {8, 7, dgsem::Mesh2D::kTopBoundary},
-      {7, 6, dgsem::Mesh2D::kTopBoundary},
-      {6, 3, dgsem::Mesh2D::kLeftBoundary},
-      {3, 0, dgsem::Mesh2D::kLeftBoundary},
+      {0, 1, "copy"},
+      {1, 2, "copy"},
+      {2, 5, "copy"},
+      {5, 8, "copy"},
+      {8, 7, "copy"},
+      {7, 6, "copy"},
+      {6, 3, "copy"},
+      {3, 0, "copy"},
   };
   return std::make_shared<dgsem::UnstructuredQuadMesh2D>(points, elements, boundaryEdges,
+                                                         reference);
+}
+
+std::shared_ptr<dgsem::UnstructuredQuadMesh2D> makePeriodicUnstructuredQuadMesh(
+    const dgsem::OrthonormalLegendre2D& reference) {
+  const std::vector<dgsem::MeshPoint2D> points = {
+      {0.00, 0.00}, {1.00, 0.00}, {2.00, 0.00},
+      {0.00, 1.00}, {1.00, 1.00}, {2.00, 1.00},
+      {0.00, 2.00}, {1.00, 2.00}, {2.00, 2.00},
+  };
+  const std::vector<dgsem::QuadElementNodes2D> elements = {
+      {0, 1, 4, 3},
+      {1, 2, 5, 4},
+      {3, 4, 7, 6},
+      {4, 5, 8, 7},
+  };
+  const std::vector<dgsem::QuadBoundaryEdge2D> boundaryEdges = {
+      {0, 1, "periodic_y_minus"},
+      {1, 2, "periodic_y_minus"},
+      {2, 5, "periodic_x_plus"},
+      {5, 8, "periodic_x_plus"},
+      {8, 7, "periodic_y_plus"},
+      {7, 6, "periodic_y_plus"},
+      {6, 3, "periodic_x_minus"},
+      {3, 0, "periodic_x_minus"},
+  };
+
+  dgsem::MeshTopology2D topology =
+      dgsem::UnstructuredQuadTopologyBuilder2D::build(points, elements, boundaryEdges,
+                                                      reference.numFaceNodes());
+  dgsem::UnstructuredQuadTopologyBuilder2D::addPeriodicFacePairsByTranslation(
+      topology, "periodic_x_minus", "periodic_x_plus", Eigen::Vector2d(2.0, 0.0));
+  dgsem::UnstructuredQuadTopologyBuilder2D::addPeriodicFacePairsByTranslation(
+      topology, "periodic_y_minus", "periodic_y_plus", Eigen::Vector2d(0.0, 2.0));
+
+  return std::make_shared<dgsem::UnstructuredQuadMesh2D>(std::move(topology),
                                                          reference);
 }
 
@@ -95,10 +132,11 @@ int main() {
   {
     const dgsem::OrthonormalLegendre2D reference(3);
     auto mesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
-        0.0, 1.0, 0.0, 1.0, 6, 5, reference);
+        0.0, 1.0, 0.0, 1.0, 6, 5, reference,
+        dgsem::CartesianPeriodicFaces2D{true, true});
     auto equation = std::make_shared<dgsem::LinearAdvectionEquation2D>(velocity);
     auto flux = std::make_shared<dgsem::RusanovFlux2D>();
-    auto boundary = std::make_shared<dgsem::PeriodicHyperbolicBoundary2D>();
+    auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
     dgsem::DGSpatialOperator2D spatial(reference, mesh, equation, flux, boundary);
     const dgsem::Field2D constantState = spatial.sampleScalar(
         [](double, double) { return 1.25; });
@@ -116,10 +154,11 @@ int main() {
   for (int count : elementCounts) {
     const dgsem::OrthonormalLegendre2D reference(degree);
     auto mesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
-        0.0, 1.0, 0.0, 1.0, count, count, reference);
+        0.0, 1.0, 0.0, 1.0, count, count, reference,
+        dgsem::CartesianPeriodicFaces2D{true, true});
     auto equation = std::make_shared<dgsem::LinearAdvectionEquation2D>(velocity);
     auto flux = std::make_shared<dgsem::RusanovFlux2D>();
-    auto boundary = std::make_shared<dgsem::PeriodicHyperbolicBoundary2D>();
+    auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
     dgsem::DGSpatialOperator2D spatial(reference, mesh, equation, flux, boundary);
 
     const dgsem::Field2D state = spatial.sampleScalar([](double x, double y) {
@@ -148,7 +187,8 @@ int main() {
     auto equation = std::make_shared<dgsem::LinearAdvectionEquation2D>(
         Eigen::Vector2d(0.45, -0.20));
     auto flux = std::make_shared<dgsem::RusanovFlux2D>();
-    auto boundary = std::make_shared<CopyBoundary2D>();
+    auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
+    boundary->registerBoundary("copy", std::make_shared<CopyBoundary2D>());
     dgsem::DGSpatialOperator2D spatial(reference, mesh, equation, flux, boundary);
 
     const dgsem::Field2D constantState =
@@ -166,6 +206,28 @@ int main() {
         solver.solveHyperbolicWithCfl(constantState, 0.0, 0.02, 0.1);
     require(maxAbs(evolved - constantState) < 1.0e-12,
             "UnstructuredQuadMesh2D should run through DGSolver2D with CFL stepping.");
+  }
+
+  {
+    const dgsem::OrthonormalLegendre2D reference(3);
+    auto mesh = makePeriodicUnstructuredQuadMesh(reference);
+    auto equation = std::make_shared<dgsem::LinearAdvectionEquation2D>(
+        Eigen::Vector2d(0.45, -0.20));
+    auto flux = std::make_shared<dgsem::RusanovFlux2D>();
+    auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
+    dgsem::DGSpatialOperator2D spatial(reference, mesh, equation, flux, boundary);
+
+    require(spatial.meshCache().boundaryFaces.empty(),
+            "Explicit periodic face pairs should remove paired faces from boundary cache.");
+    require(static_cast<int>(spatial.meshCache().interfaces.size()) == 8,
+            "Explicit periodic face pairs should be assembled as additional interfaces.");
+
+    const dgsem::Field2D constantState =
+        spatial.sampleScalar([](double, double) { return 1.5; });
+    const dgsem::Field2D rhs = spatial.computeHyperbolicRHS(constantState);
+    const double periodicRhsMax = maxAbs(rhs);
+    require(periodicRhsMax < 1.0e-12,
+            "Explicit periodic face pairs should preserve constant states on unstructured quads.");
   }
 
   return 0;

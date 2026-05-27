@@ -33,7 +33,7 @@ class DGSolver2D {
   const HyperbolicNumericalFlux2D& numericalFlux() const noexcept {
     return spatial_.numericalFlux();
   }
-  const HyperbolicBoundaryCondition2D& hyperbolicBoundary() const noexcept {
+  const HyperbolicBoundaryRegistry2D& hyperbolicBoundary() const noexcept {
     return spatial_.hyperbolicBoundary();
   }
   const VolumeIntegral2D& volumeIntegral() const noexcept {

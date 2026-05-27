@@ -25,12 +25,12 @@ void testUnstructuredQuadTopologyBuilder(const dgsem::OrthonormalLegendre2D& ref
   elements.push_back({5, 4, 1, 2});
 
   const std::vector<dgsem::QuadBoundaryEdge2D> boundaryEdges = {
-      {0, 3, dgsem::Mesh2D::kLeftBoundary},
-      {0, 1, dgsem::Mesh2D::kBottomBoundary},
-      {1, 2, dgsem::Mesh2D::kBottomBoundary},
-      {2, 5, dgsem::Mesh2D::kRightBoundary},
-      {5, 4, dgsem::Mesh2D::kTopBoundary},
-      {3, 4, dgsem::Mesh2D::kTopBoundary},
+      {0, 3, "inflow"},
+      {0, 1, "bottom"},
+      {1, 2, "bottom"},
+      {2, 5, "right"},
+      {5, 4, "top"},
+      {3, 4, "top"},
   };
 
   const dgsem::MeshTopology2D topology =
@@ -40,25 +40,10 @@ void testUnstructuredQuadTopologyBuilder(const dgsem::OrthonormalLegendre2D& ref
   dgsem::test::require(topology.numElements == 2 && topology.numGlobalNodes == 6 &&
                            topology.numFaces == 7,
                        "Unstructured quad topology regression: basic counts changed.");
-  dgsem::test::require(
-      topology.faceNeighbors(dgsem::OrthonormalLegendre2D::kRightFace, 0) == 1,
-      "Unstructured quad topology regression: interior neighbor lookup changed.");
-  dgsem::test::require(
-      topology.faceNeighborFaces(dgsem::OrthonormalLegendre2D::kRightFace, 0) ==
-          dgsem::OrthonormalLegendre2D::kRightFace,
-      "Unstructured quad topology regression: neighbor-localFace lookup changed.");
-  dgsem::test::require(
-      topology.faceNodeOrientations(dgsem::OrthonormalLegendre2D::kRightFace, 0) == -1,
-      "Unstructured quad topology regression: reversed interface orientation changed.");
-  dgsem::test::require(
-      topology.faceNodeMatchings(dgsem::OrthonormalLegendre2D::kRightFace *
-                                     reference.numFaceNodes(),
-                                 0) == reference.numFaceNodes() - 1,
-      "Unstructured quad topology regression: reversed face-node matching changed.");
-  dgsem::test::require(
-      topology.boundaryTags(dgsem::OrthonormalLegendre2D::kLeftFace, 0) ==
-          dgsem::Mesh2D::kLeftBoundary,
-      "Unstructured quad topology regression: boundary tag assignment changed.");
+  const int inflowFace =
+      topology.elementToFace(dgsem::OrthonormalLegendre2D::kLeftFace, 0);
+  dgsem::test::require(topology.faceBoundaryNames[inflowFace] == "inflow",
+                       "Unstructured quad topology regression: boundary name assignment changed.");
 
   const dgsem::MeshComputationCache2D cache =
       dgsem::buildMeshComputationCache2D(topology);
@@ -66,6 +51,13 @@ void testUnstructuredQuadTopologyBuilder(const dgsem::OrthonormalLegendre2D& ref
                        "Unstructured quad topology regression: interface count changed.");
   dgsem::test::require(static_cast<int>(cache.boundaryFaces.size()) == 6,
                        "Unstructured quad topology regression: boundary face count changed.");
+  dgsem::test::require(cache.interfaces.front().primaryElement == 0 &&
+                           cache.interfaces.front().secondaryElement == 1 &&
+                           cache.interfaces.front().primaryLocalFace ==
+                               dgsem::OrthonormalLegendre2D::kRightFace &&
+                           cache.interfaces.front().secondaryLocalFace ==
+                               dgsem::OrthonormalLegendre2D::kRightFace,
+                       "Unstructured quad topology regression: interface connectivity changed.");
   dgsem::test::require(cache.interfaces.front().secondaryStartNode ==
                            reference.numFaceNodes() - 1 &&
                            cache.interfaces.front().secondaryNodeIncrement == -1,
@@ -75,6 +67,8 @@ void testUnstructuredQuadTopologyBuilder(const dgsem::OrthonormalLegendre2D& ref
   dgsem::test::require(mesh.numElements() == 2 && mesh.numGlobalNodes() == 6 &&
                            mesh.numFaces() == 7,
                        "Unstructured quad mesh regression: basic mesh counts changed.");
+  dgsem::test::require(mesh.faceBoundaryNames()[inflowFace] == "inflow",
+                       "Unstructured quad mesh regression: boundary name lookup changed.");
   dgsem::test::require(mesh.jacobians().minCoeff() > 0.0,
                        "Unstructured quad mesh regression: Jacobian must stay positive.");
 
@@ -107,6 +101,50 @@ void testUnstructuredQuadTopologyBuilder(const dgsem::OrthonormalLegendre2D& ref
                            "Unstructured quad mesh regression: secondary face Jacobian changed.");
 }
 
+void testPeriodicFacePairCache(const dgsem::OrthonormalLegendre2D& reference) {
+  const std::vector<dgsem::MeshPoint2D> points = {
+      {0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0},
+  };
+  const std::vector<dgsem::QuadElementNodes2D> elements = {
+      {0, 1, 2, 3},
+  };
+  const std::vector<dgsem::QuadBoundaryEdge2D> boundaryEdges = {
+      {0, 3, "periodic_x_minus"},
+      {1, 2, "periodic_x_plus"},
+      {0, 1, "bottom"},
+      {3, 2, "top"},
+  };
+
+  dgsem::MeshTopology2D topology =
+      dgsem::UnstructuredQuadTopologyBuilder2D::build(points, elements, boundaryEdges,
+                                                      reference.numFaceNodes());
+  dgsem::UnstructuredQuadTopologyBuilder2D::addPeriodicFacePairsByTranslation(
+      topology, "periodic_x_minus", "periodic_x_plus", Eigen::Vector2d(1.0, 0.0));
+
+  const dgsem::MeshComputationCache2D cache =
+      dgsem::buildMeshComputationCache2D(topology);
+  dgsem::test::require(static_cast<int>(topology.periodicFacePairs.size()) == 1,
+                       "Periodic face pair regression: automatic pairing count changed.");
+  dgsem::test::require(static_cast<int>(cache.interfaces.size()) == 1,
+                       "Periodic face pair regression: paired faces should become an interface.");
+  dgsem::test::require(static_cast<int>(cache.boundaryFaces.size()) == 2,
+                       "Periodic face pair regression: paired faces should be removed from physical boundaries.");
+  const dgsem::InterfaceCache2D& periodicInterface = cache.interfaces.front();
+  dgsem::test::require(periodicInterface.periodic,
+                       "Periodic face pair regression: interface should be marked periodic.");
+  dgsem::test::require(periodicInterface.primaryElement == 0 &&
+                           periodicInterface.secondaryElement == 0 &&
+                           periodicInterface.primaryLocalFace ==
+                               dgsem::OrthonormalLegendre2D::kLeftFace &&
+                           periodicInterface.secondaryLocalFace ==
+                               dgsem::OrthonormalLegendre2D::kRightFace,
+                       "Periodic face pair regression: local face inference changed.");
+  dgsem::test::require(periodicInterface.matchedSecondaryNode(0) == 0 &&
+                           periodicInterface.matchedSecondaryNode(reference.numFaceNodes() - 1) ==
+                               reference.numFaceNodes() - 1,
+                       "Periodic face pair regression: node traversal changed.");
+}
+
 }  // namespace
 
 int main() {
@@ -129,30 +167,10 @@ int main() {
       (mesh.faceToElement().col(1).array() == Eigen::Vector2i(0, 1).array()).all(),
       "Mesh2D sanity regression: representative internal face connectivity changed.");
 
-  dgsem::test::require(mesh.faceNeighbors()(dgsem::OrthonormalLegendre2D::kRightFace, 0) == 1,
-                       "Mesh2D sanity regression: representative neighbor lookup changed.");
-  dgsem::test::require(
-      mesh.faceNeighborFaces()(dgsem::OrthonormalLegendre2D::kRightFace, 0) ==
-          dgsem::OrthonormalLegendre2D::kLeftFace,
-      "Mesh2D sanity regression: representative neighbor-face lookup changed.");
-  dgsem::test::require(
-      mesh.boundaryTags()(dgsem::OrthonormalLegendre2D::kLeftFace, 0) ==
-              dgsem::Mesh2D::kLeftBoundary &&
-          mesh.boundaryTags()(dgsem::OrthonormalLegendre2D::kRightFace, 0) ==
-              dgsem::Mesh2D::kInteriorBoundary,
-      "Mesh2D sanity regression: boundary tags changed unexpectedly.");
-
-  dgsem::test::require(
-      mesh.faceNodeOrientations()(dgsem::OrthonormalLegendre2D::kRightFace, 0) == 1,
-      "Mesh2D sanity regression: interior face orientation changed unexpectedly.");
-  dgsem::test::require(
-      !mesh.faceNodesAreReversed(0, dgsem::OrthonormalLegendre2D::kRightFace),
-      "Mesh2D sanity regression: structured internal face should not require reversal.");
-  dgsem::test::require(
-      mesh.faceNodeMatching(0, dgsem::OrthonormalLegendre2D::kRightFace, 0) == 0 &&
-          mesh.faceNodeMatching(0, dgsem::OrthonormalLegendre2D::kRightFace,
-                                mesh.numFaceNodes() - 1) == mesh.numFaceNodes() - 1,
-      "Mesh2D sanity regression: representative face-node matching changed.");
+  const int leftBoundaryFace =
+      mesh.elementToFace()(dgsem::OrthonormalLegendre2D::kLeftFace, 0);
+  dgsem::test::require(mesh.faceBoundaryNames()[leftBoundaryFace] == "left",
+                       "Mesh2D sanity regression: boundary name changed unexpectedly.");
 
   const dgsem::MeshComputationCache2D cache =
       dgsem::buildMeshComputationCache2D(mesh.topology());
@@ -202,6 +220,7 @@ int main() {
                            "Mesh2D sanity regression: representative face Jacobian changed.");
 
   testUnstructuredQuadTopologyBuilder(reference);
+  testPeriodicFacePairCache(reference);
 
   return 0;
 }

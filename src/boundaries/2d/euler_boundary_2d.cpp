@@ -29,43 +29,6 @@ void validatePrimitiveState(const EulerPrimitiveState2D& state, const char* cont
   }
 }
 
-const EulerPrimitiveState2D& boundaryPrimitiveState(
-    Mesh2D::BoundaryTag boundaryTag, const EulerPrimitiveState2D& leftState,
-    const EulerPrimitiveState2D& rightState, const EulerPrimitiveState2D& bottomState,
-    const EulerPrimitiveState2D& topState, const char* context) {
-  switch (boundaryTag) {
-    case Mesh2D::kLeftBoundary:
-      return leftState;
-    case Mesh2D::kRightBoundary:
-      return rightState;
-    case Mesh2D::kBottomBoundary:
-      return bottomState;
-    case Mesh2D::kTopBoundary:
-      return topState;
-    default:
-      throw std::invalid_argument(std::string(context) +
-                                  ": requires a physical boundary tag.");
-  }
-}
-
-double boundaryPressure(Mesh2D::BoundaryTag boundaryTag, double leftPressure,
-                        double rightPressure, double bottomPressure,
-                        double topPressure, const char* context) {
-  switch (boundaryTag) {
-    case Mesh2D::kLeftBoundary:
-      return leftPressure;
-    case Mesh2D::kRightBoundary:
-      return rightPressure;
-    case Mesh2D::kBottomBoundary:
-      return bottomPressure;
-    case Mesh2D::kTopBoundary:
-      return topPressure;
-    default:
-      throw std::invalid_argument(std::string(context) +
-                                  ": requires a physical boundary tag.");
-  }
-}
-
 Eigen::Vector2d unitNormal(const HyperbolicFaceGeometry2D& faceGeometry,
                            const char* context) {
   const double normalNorm = faceGeometry.outwardNormal.norm();
@@ -89,25 +52,14 @@ void validateNonNullBoundary(const std::shared_ptr<HyperbolicBoundaryCondition2D
   if (!boundary) {
     throw std::invalid_argument(std::string(context) + ": boundary pointer must be non-null.");
   }
-  if (boundary->isPeriodic()) {
-    throw std::invalid_argument(std::string(context) +
-                                ": periodic delegates are not supported here.");
-  }
 }
 
 }  // namespace
 
 SupersonicInflowEulerBoundary2D::SupersonicInflowEulerBoundary2D(
-    EulerPrimitiveState2D leftState, EulerPrimitiveState2D rightState,
-    EulerPrimitiveState2D bottomState, EulerPrimitiveState2D topState)
-    : leftState_(leftState),
-      rightState_(rightState),
-      bottomState_(bottomState),
-      topState_(topState) {
-  validatePrimitiveState(leftState_, "SupersonicInflowEulerBoundary2D(left)");
-  validatePrimitiveState(rightState_, "SupersonicInflowEulerBoundary2D(right)");
-  validatePrimitiveState(bottomState_, "SupersonicInflowEulerBoundary2D(bottom)");
-  validatePrimitiveState(topState_, "SupersonicInflowEulerBoundary2D(top)");
+    EulerPrimitiveState2D state)
+    : state_(state) {
+  validatePrimitiveState(state_, "SupersonicInflowEulerBoundary2D");
 }
 
 void SupersonicInflowEulerBoundary2D::validateForEquation(
@@ -122,11 +74,9 @@ Eigen::VectorXd SupersonicInflowEulerBoundary2D::exteriorState(
   (void)time;
   const auto& eulerEquation =
       requireEulerEquation(equation, "SupersonicInflowEulerBoundary2D::exteriorState");
-  const auto& state = boundaryPrimitiveState(
-      faceGeometry.boundaryTag, leftState_, rightState_, bottomState_, topState_,
-      "SupersonicInflowEulerBoundary2D::exteriorState");
-  return eulerEquation.primitiveToConservative(state.density, state.velocityX,
-                                               state.velocityY, state.pressure);
+  (void)faceGeometry;
+  return eulerEquation.primitiveToConservative(state_.density, state_.velocityX,
+                                               state_.velocityY, state_.pressure);
 }
 
 void SupersonicOutflowEulerBoundary2D::validateForEquation(
@@ -144,16 +94,9 @@ Eigen::VectorXd SupersonicOutflowEulerBoundary2D::exteriorState(
 }
 
 SubsonicInflowEulerBoundary2D::SubsonicInflowEulerBoundary2D(
-    EulerPrimitiveState2D leftState, EulerPrimitiveState2D rightState,
-    EulerPrimitiveState2D bottomState, EulerPrimitiveState2D topState)
-    : leftState_(leftState),
-      rightState_(rightState),
-      bottomState_(bottomState),
-      topState_(topState) {
-  validatePrimitiveState(leftState_, "SubsonicInflowEulerBoundary2D(left)");
-  validatePrimitiveState(rightState_, "SubsonicInflowEulerBoundary2D(right)");
-  validatePrimitiveState(bottomState_, "SubsonicInflowEulerBoundary2D(bottom)");
-  validatePrimitiveState(topState_, "SubsonicInflowEulerBoundary2D(top)");
+    EulerPrimitiveState2D state)
+    : state_(state) {
+  validatePrimitiveState(state_, "SubsonicInflowEulerBoundary2D");
 }
 
 void SubsonicInflowEulerBoundary2D::validateForEquation(
@@ -167,17 +110,13 @@ Eigen::VectorXd SubsonicInflowEulerBoundary2D::exteriorState(
   (void)time;
   const auto& eulerEquation =
       requireEulerEquation(equation, "SubsonicInflowEulerBoundary2D::exteriorState");
-  const auto& prescribedState = boundaryPrimitiveState(
-      faceGeometry.boundaryTag, leftState_, rightState_, bottomState_, topState_,
-      "SubsonicInflowEulerBoundary2D::exteriorState");
   const Eigen::Vector2d normal =
       unitNormal(faceGeometry, "SubsonicInflowEulerBoundary2D::exteriorState");
   const double gamma = eulerEquation.gamma();
   const double interiorSoundSpeed = eulerEquation.soundSpeed(interiorState);
   const double interiorNormalVelocity =
       eulerEquation.normalVelocity(interiorState, normal);
-  const Eigen::Vector2d prescribedVelocity(prescribedState.velocityX,
-                                           prescribedState.velocityY);
+  const Eigen::Vector2d prescribedVelocity(state_.velocityX, state_.velocityY);
   const double prescribedNormalVelocity = prescribedVelocity.dot(normal);
 
   const double outgoingAcousticInvariant =
@@ -185,27 +124,20 @@ Eigen::VectorXd SubsonicInflowEulerBoundary2D::exteriorState(
   const double boundarySoundSpeed =
       0.5 * (gamma - 1.0) * (outgoingAcousticInvariant - prescribedNormalVelocity);
 
-  double pressure = prescribedState.pressure;
+  double pressure = state_.pressure;
   if (std::isfinite(boundarySoundSpeed) && boundarySoundSpeed > 0.0) {
-    pressure = prescribedState.density * boundarySoundSpeed * boundarySoundSpeed / gamma;
+    pressure = state_.density * boundarySoundSpeed * boundarySoundSpeed / gamma;
   }
 
   return eulerEquation.primitiveToConservative(
-      prescribedState.density, prescribedState.velocityX, prescribedState.velocityY,
-      pressure);
+      state_.density, state_.velocityX, state_.velocityY, pressure);
 }
 
-SubsonicOutflowEulerBoundary2D::SubsonicOutflowEulerBoundary2D(
-    double leftPressure, double rightPressure, double bottomPressure,
-    double topPressure)
-    : leftPressure_(leftPressure),
-      rightPressure_(rightPressure),
-      bottomPressure_(bottomPressure),
-      topPressure_(topPressure) {
-  if (leftPressure_ <= 0.0 || rightPressure_ <= 0.0 || bottomPressure_ <= 0.0 ||
-      topPressure_ <= 0.0) {
+SubsonicOutflowEulerBoundary2D::SubsonicOutflowEulerBoundary2D(double pressure)
+    : pressure_(pressure) {
+  if (pressure_ <= 0.0) {
     throw std::invalid_argument(
-        "SubsonicOutflowEulerBoundary2D: prescribed pressures must be positive.");
+        "SubsonicOutflowEulerBoundary2D: prescribed pressure must be positive.");
   }
 }
 
@@ -220,10 +152,6 @@ Eigen::VectorXd SubsonicOutflowEulerBoundary2D::exteriorState(
   (void)time;
   const auto& eulerEquation =
       requireEulerEquation(equation, "SubsonicOutflowEulerBoundary2D::exteriorState");
-  const double pressure =
-      boundaryPressure(faceGeometry.boundaryTag, leftPressure_, rightPressure_,
-                       bottomPressure_, topPressure_,
-                       "SubsonicOutflowEulerBoundary2D::exteriorState");
   const Eigen::Vector2d normal =
       unitNormal(faceGeometry, "SubsonicOutflowEulerBoundary2D::exteriorState");
   const Eigen::Vector2d tangent = tangentFromNormal(normal);
@@ -238,13 +166,13 @@ Eigen::VectorXd SubsonicOutflowEulerBoundary2D::exteriorState(
   const double entropy = interiorPressure / std::pow(interiorDensity, gamma);
   double density = interiorDensity;
   if (std::isfinite(entropy) && entropy > 0.0) {
-    const double characteristicDensity = std::pow(pressure / entropy, 1.0 / gamma);
+    const double characteristicDensity = std::pow(pressure_ / entropy, 1.0 / gamma);
     if (std::isfinite(characteristicDensity) && characteristicDensity > 0.0) {
       density = characteristicDensity;
     }
   }
 
-  const double boundarySoundSpeed = std::sqrt(gamma * pressure / density);
+  const double boundarySoundSpeed = std::sqrt(gamma * pressure_ / density);
   const double outgoingAcousticInvariant =
       interiorNormalVelocity + 2.0 * interiorSoundSpeed / (gamma - 1.0);
   const double boundaryNormalVelocity =
@@ -253,7 +181,7 @@ Eigen::VectorXd SubsonicOutflowEulerBoundary2D::exteriorState(
       boundaryNormalVelocity * normal + interiorTangentialVelocity * tangent;
 
   return eulerEquation.primitiveToConservative(density, boundaryVelocity(0),
-                                               boundaryVelocity(1), pressure);
+                                               boundaryVelocity(1), pressure_);
 }
 
 void SlipWallEulerBoundary2D::validateForEquation(
@@ -365,27 +293,28 @@ Eigen::VectorXd DoubleMachReflectionBoundary2D::exteriorState(
   const double x = faceGeometry.coordinate(0);
   const double y = faceGeometry.coordinate(1);
 
-  switch (faceGeometry.boundaryTag) {
-    case Mesh2D::kLeftBoundary:
-    case Mesh2D::kTopBoundary: {
-      const EulerPrimitiveState2D& state =
-          isPostShockRegion(x, y, eulerEquation, time) ? postShockState_ : preShockState_;
-      return eulerEquation.primitiveToConservative(state.density, state.velocityX,
-                                                   state.velocityY, state.pressure);
-    }
-    case Mesh2D::kBottomBoundary:
-      if (isBottomInflowRegion(x)) {
-        return eulerEquation.primitiveToConservative(
-            postShockState_.density, postShockState_.velocityX,
-            postShockState_.velocityY, postShockState_.pressure);
-      }
-      return wallBoundary_->exteriorState(equation, faceGeometry, interiorState, time);
-    case Mesh2D::kRightBoundary:
-      return rightBoundary_->exteriorState(equation, faceGeometry, interiorState, time);
-    default:
-      throw std::invalid_argument(
-          "DoubleMachReflectionBoundary2D requires a physical boundary tag.");
+  if (faceGeometry.boundaryName == "left" || faceGeometry.boundaryName == "top") {
+    const EulerPrimitiveState2D& state =
+        isPostShockRegion(x, y, eulerEquation, time) ? postShockState_ : preShockState_;
+    return eulerEquation.primitiveToConservative(state.density, state.velocityX,
+                                                 state.velocityY, state.pressure);
   }
+
+  if (faceGeometry.boundaryName == "bottom") {
+    if (isBottomInflowRegion(x)) {
+      return eulerEquation.primitiveToConservative(
+          postShockState_.density, postShockState_.velocityX,
+          postShockState_.velocityY, postShockState_.pressure);
+    }
+    return wallBoundary_->exteriorState(equation, faceGeometry, interiorState, time);
+  }
+
+  if (faceGeometry.boundaryName == "right") {
+    return rightBoundary_->exteriorState(equation, faceGeometry, interiorState, time);
+  }
+
+  throw std::invalid_argument(
+      "DoubleMachReflectionBoundary2D requires boundary name left/right/bottom/top.");
 }
 
 }  // namespace dgsem
