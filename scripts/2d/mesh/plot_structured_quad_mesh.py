@@ -1,5 +1,13 @@
+import os
 from pathlib import Path
 
+cache_dir = Path.cwd() / ".matplotlib-cache"
+cache_dir.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("MPLCONFIGDIR", str(cache_dir))
+
+import matplotlib
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 

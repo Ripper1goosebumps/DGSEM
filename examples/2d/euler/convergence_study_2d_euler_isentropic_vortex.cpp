@@ -28,7 +28,7 @@ constexpr double kVortexStrength = 5.0;
 constexpr double kEndTime = 2.0;
 constexpr double kCfl = 0.3;
 constexpr int kDegree = 3;
-const std::vector<int> kMeshSizes = {4, 8, 16};
+const std::vector<int> kMeshSizes = {10, 20, 40, 80, 160};
 
 struct PrimitiveState {
   double density = 0.0;

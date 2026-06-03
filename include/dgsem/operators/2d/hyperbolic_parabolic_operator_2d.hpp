@@ -1,0 +1,83 @@
+#pragma once
+
+#include <Eigen/Dense>
+
+#include <functional>
+
+#include "dgsem/core/2d/field_2d.hpp"
+#include "dgsem/core/2d/mesh_2d.hpp"
+#include "dgsem/core/2d/reference_element_2d.hpp"
+#include "dgsem/equations/2d/equation_2d.hpp"
+#include "dgsem/equations/2d/navier_stokes_2d.hpp"
+#include "dgsem/operators/2d/br1_parabolic_operator_2d.hpp"
+#include "dgsem/operators/2d/parabolic_gradient_2d.hpp"
+#include "dgsem/operators/2d/spatial_operator_2d.hpp"
+
+namespace dgsem {
+
+class DGHyperbolicParabolicOperator2D final {
+ public:
+  DGHyperbolicParabolicOperator2D(DGSpatialOperator2D hyperbolicOperator,
+                                  BR1ParabolicOperator2D parabolicOperator);
+
+  int numVariables() const noexcept { return hyperbolicOperator_.numVariables(); }
+  int numGradientVariables() const noexcept {
+    return parabolicOperator_.numGradientVariables();
+  }
+  int numNodesPerElement() const noexcept {
+    return hyperbolicOperator_.numNodesPerElement();
+  }
+  int numFaceNodes() const noexcept { return hyperbolicOperator_.numFaceNodes(); }
+  int numElements() const noexcept { return hyperbolicOperator_.numElements(); }
+
+  const DGSpatialOperator2D& hyperbolicOperator() const noexcept {
+    return hyperbolicOperator_;
+  }
+  const BR1ParabolicOperator2D& parabolicOperator() const noexcept {
+    return parabolicOperator_;
+  }
+  const OrthonormalLegendre2D& reference() const noexcept {
+    return hyperbolicOperator_.reference();
+  }
+  const Mesh2D& mesh() const noexcept { return hyperbolicOperator_.mesh(); }
+  const HyperbolicEquation2D& equation() const noexcept {
+    return hyperbolicOperator_.equation();
+  }
+  const CompressibleNavierStokesDiffusion2D& diffusion() const noexcept {
+    return parabolicOperator_.diffusion();
+  }
+
+  const Eigen::MatrixXd& physicalNodesX() const noexcept {
+    return hyperbolicOperator_.physicalNodesX();
+  }
+  const Eigen::MatrixXd& physicalNodesY() const noexcept {
+    return hyperbolicOperator_.physicalNodesY();
+  }
+
+  Field2D sample(const std::function<Eigen::VectorXd(double, double)>& initializer) const;
+  Field2D sampleScalar(const std::function<double(double, double)>& initializer) const;
+
+  double estimateHyperbolicDt(const Field2D& state, double cfl) const;
+  double estimateParabolicDt(const Field2D& state, double cflParabolic) const;
+  double estimateHyperbolicParabolicDt(const Field2D& state, double cfl,
+                                       double cflParabolic) const;
+
+  Field2D computeHyperbolicRHS(const Field2D& state) const;
+  Field2D computeHyperbolicRHS(const Field2D& state, double time) const;
+  Field2D computeParabolicRHS(const Field2D& state) const;
+  Field2D computeParabolicRHS(const Field2D& state, double time) const;
+  Field2D computeRHS(const Field2D& state) const;
+  Field2D computeRHS(const Field2D& state, double time) const;
+
+  Field2D computeGradientVariables(const Field2D& state) const;
+  ParabolicGradient2D computeGradient(const Field2D& state) const;
+  ParabolicGradient2D computeGradient(const Field2D& state, double time) const;
+
+ private:
+  void validateCompatibility() const;
+
+  DGSpatialOperator2D hyperbolicOperator_;
+  BR1ParabolicOperator2D parabolicOperator_;
+};
+
+}  // namespace dgsem

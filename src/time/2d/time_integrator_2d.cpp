@@ -1,5 +1,6 @@
 #include "dgsem/time/2d/time_integrator_2d.hpp"
 
+#include "dgsem/operators/2d/hyperbolic_parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
 
 #include <stdexcept>
@@ -75,6 +76,47 @@ void SSPRK3Integrator2D::stepHyperbolic(const DGSpatialOperator2D& spatial,
   stageHook.apply(spatial, u3);
 
   state = std::move(u3);
+}
+
+void HyperbolicParabolicTimeIntegrator2D::step(
+    const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
+    double dt) const {
+  step(spatial, state, 0.0, dt);
+}
+
+void RK4HyperbolicParabolicIntegrator2D::step(
+    const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
+    double time, double dt) const {
+  if (dt <= 0.0) {
+    throw std::invalid_argument(
+        "RK4HyperbolicParabolicIntegrator2D::step requires dt > 0.");
+  }
+
+  const Field2D k1 = spatial.computeRHS(state, time);
+  const Field2D k2 = spatial.computeRHS(state + 0.5 * dt * k1,
+                                        time + 0.5 * dt);
+  const Field2D k3 = spatial.computeRHS(state + 0.5 * dt * k2,
+                                        time + 0.5 * dt);
+  const Field2D k4 = spatial.computeRHS(state + dt * k3, time + dt);
+
+  state += (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+}
+
+void SSPRK3HyperbolicParabolicIntegrator2D::step(
+    const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
+    double time, double dt) const {
+  if (dt <= 0.0) {
+    throw std::invalid_argument(
+        "SSPRK3HyperbolicParabolicIntegrator2D::step requires dt > 0.");
+  }
+
+  const Field2D u0 = state;
+  const Field2D u1 = u0 + dt * spatial.computeRHS(u0, time);
+  const Field2D u2 =
+      0.75 * u0 + 0.25 * (u1 + dt * spatial.computeRHS(u1, time + dt));
+  state = (1.0 / 3.0) * u0 +
+          (2.0 / 3.0) *
+              (u2 + dt * spatial.computeRHS(u2, time + 0.5 * dt));
 }
 
 }  // namespace dgsem

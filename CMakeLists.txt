@@ -46,6 +46,7 @@ set(DGSEM1D_EQUATION_SOURCES
 set(DGSEM2D_EQUATION_SOURCES
   src/equations/2d/equation_2d.cpp
   src/equations/2d/euler_2d.cpp
+  src/equations/2d/navier_stokes_2d.cpp
 )
 
 set(DGSEM1D_BOUNDARY_SOURCES
@@ -56,6 +57,7 @@ set(DGSEM1D_BOUNDARY_SOURCES
 set(DGSEM2D_BOUNDARY_SOURCES
   src/boundaries/2d/hyperbolic_boundary_2d.cpp
   src/boundaries/2d/euler_boundary_2d.cpp
+  src/boundaries/2d/parabolic_boundary_2d.cpp
 )
 
 set(DGSEM1D_HYPERBOLIC_SOURCES
@@ -79,6 +81,10 @@ set(DGSEM1D_DISCRETIZATION_SOURCES
 )
 
 set(DGSEM2D_DISCRETIZATION_SOURCES
+  src/operators/2d/br1_parabolic_operator_2d.cpp
+  src/operators/2d/hyperbolic_parabolic_operator_2d.cpp
+  src/operators/2d/hyperbolic_parabolic_solver_2d.cpp
+  src/operators/2d/parabolic_gradient_2d.cpp
   src/operators/2d/volume_integral_2d.cpp
   src/operators/2d/spatial_operator_2d.cpp
   src/operators/2d/solver_2d.cpp
@@ -187,5 +193,17 @@ add_dgsem_example(dgsem2d_euler_isentropic_vortex_surface_flux_comparison
   examples/2d/euler/compare_2d_euler_isentropic_vortex_surface_fluxes.cpp)
 add_dgsem_example(dgsem2d_euler_double_mach_reflection_example
   examples/2d/euler/main_2d_euler_double_mach_reflection.cpp)
+add_dgsem_example(dgsem2d_navier_stokes_couette_flow_example
+  examples/2d/navier_stokes/main_2d_navier_stokes_couette_flow.cpp)
+add_dgsem_example(dgsem2d_navier_stokes_poiseuille_flow_example
+  examples/2d/navier_stokes/main_2d_navier_stokes_poiseuille_flow.cpp)
+add_dgsem_example(dgsem2d_navier_stokes_mms_convergence
+  examples/2d/navier_stokes/convergence_study_2d_navier_stokes_mms.cpp)
+add_dgsem_example(dgsem2d_navier_stokes_flat_plate_boundary_layer_example
+  examples/2d/navier_stokes/main_2d_navier_stokes_flat_plate_boundary_layer.cpp)
+add_dgsem_example(dgsem2d_navier_stokes_periodic_viscous_vortex_example
+  examples/2d/navier_stokes/main_2d_navier_stokes_periodic_viscous_vortex.cpp)
+add_dgsem_example(dgsem2d_navier_stokes_taylor_green_vortex_example
+  examples/2d/navier_stokes/main_2d_navier_stokes_taylor_green_vortex.cpp)
 
 add_subdirectory(tests)

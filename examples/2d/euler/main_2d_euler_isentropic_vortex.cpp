@@ -26,8 +26,8 @@ constexpr double kVortexStrength = 5.0;
 constexpr double kEndTime = 2.0;
 constexpr double kCfl = 0.3;
 constexpr int kDegree = 3;
-constexpr int kNumElementsX = 16;
-constexpr int kNumElementsY = 16;
+constexpr int kNumElementsX = 10;
+constexpr int kNumElementsY = 10;
 
 struct PrimitiveState {
   double density = 0.0;
