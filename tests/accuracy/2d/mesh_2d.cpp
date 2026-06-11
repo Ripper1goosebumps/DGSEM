@@ -1,5 +1,8 @@
 #include "tests/common/2d/test_utils_2d.hpp"
 
+#include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <vector>
 
@@ -142,7 +145,246 @@ void testPeriodicFacePairCache(const dgsem::OrthonormalLegendre2D& reference) {
   dgsem::test::require(periodicInterface.matchedSecondaryNode(0) == 0 &&
                            periodicInterface.matchedSecondaryNode(reference.numFaceNodes() - 1) ==
                                reference.numFaceNodes() - 1,
-                       "Periodic face pair regression: node traversal changed.");
+                           "Periodic face pair regression: node traversal changed.");
+}
+
+void testCurvilinearQuadMesh(const dgsem::OrthonormalLegendre2D& reference) {
+  const double invSqrt2 = 1.0 / std::sqrt(2.0);
+  dgsem::CurvilinearQuadMeshData2D data;
+  data.cornerPoints = {
+      {1.0, 0.0},
+      {2.0, 0.0},
+      {0.0, 2.0},
+      {0.0, 1.0},
+  };
+  data.elements = {{0, 1, 2, 3}};
+  data.boundaryEdges = {
+      {0, 3, "cylinder"},
+      {1, 2, "farfield"},
+      {0, 1, "radial_0"},
+      {3, 2, "radial_1"},
+  };
+  data.curvedFaces = {
+      {0,
+       dgsem::OrthonormalLegendre2D::kLeftFace,
+       "cylinder",
+       {{1.0, 0.0}, {invSqrt2, invSqrt2}, {0.0, 1.0}}},
+      {0,
+       dgsem::OrthonormalLegendre2D::kRightFace,
+       "farfield",
+       {{2.0, 0.0}, {2.0 * invSqrt2, 2.0 * invSqrt2}, {0.0, 2.0}}},
+  };
+
+  const dgsem::CurvilinearQuadMesh2D mesh(data, reference);
+  dgsem::test::require(mesh.numElements() == 1 && mesh.numFaces() == 4,
+                       "Curvilinear quad mesh regression: basic counts changed.");
+  dgsem::test::require(mesh.jacobians().minCoeff() > 0.0,
+                       "Curvilinear quad mesh regression: Jacobian must stay positive.");
+
+  const dgsem::FaceGeometry2D cylinderFace =
+      mesh.faceGeometry(0, dgsem::OrthonormalLegendre2D::kLeftFace);
+  for (int node = 0; node < cylinderFace.x.size(); ++node) {
+    const double radius =
+        std::hypot(cylinderFace.x(node), cylinderFace.y(node));
+    dgsem::test::require(radius > 0.95,
+                         "Curvilinear quad mesh regression: curved wall collapsed toward chord.");
+    const double normalDotRadius =
+        cylinderFace.nx(node) * cylinderFace.x(node) +
+        cylinderFace.ny(node) * cylinderFace.y(node);
+    dgsem::test::require(normalDotRadius < -0.90,
+                         "Curvilinear quad mesh regression: cylinder normal orientation changed.");
+  }
+}
+
+void testHohqMeshReader(const dgsem::OrthonormalLegendre2D& reference) {
+  const std::filesystem::path meshPath =
+      std::filesystem::temp_directory_path() / "dgsem_hohq_reader_smoke.mesh";
+
+  {
+    std::ofstream out(meshPath);
+    out << "ISM-V2\n";
+    out << "4 4 1 2\n";
+    out << "0.0 0.0 0.0\n";
+    out << "1.0 0.0 0.0\n";
+    out << "1.0 1.0 0.0\n";
+    out << "0.0 1.0 0.0\n";
+    out << "1 2 1 0 1 0\n";
+    out << "2 3 1 0 2 0\n";
+    out << "3 4 1 0 3 0\n";
+    out << "1 4 1 0 4 0\n";
+    out << "1 2 3 4\n";
+    out << "0 0 0 1\n";
+    out << "0.0 0.0 0.0\n";
+    out << "-0.1 0.5 0.0\n";
+    out << "0.0 1.0 0.0\n";
+    out << "bottom right top wall\n";
+  }
+
+  const dgsem::CurvilinearQuadMeshData2D data =
+      dgsem::readHohqMesh2D(meshPath);
+  std::filesystem::remove(meshPath);
+
+  dgsem::test::require(data.geometryDegree == 2,
+                       "HOHQMesh reader regression: geometry degree changed.");
+  dgsem::test::require(!data.topology.empty(),
+                       "HOHQMesh reader regression: topology should come from surface table.");
+  dgsem::test::require(static_cast<int>(data.cornerPoints.size()) == 4 &&
+                           static_cast<int>(data.elements.size()) == 1 &&
+                           static_cast<int>(data.boundaryEdges.size()) == 4 &&
+                           static_cast<int>(data.curvedFaces.size()) == 1,
+                       "HOHQMesh reader regression: basic mesh counts changed.");
+  dgsem::test::require(data.curvedFaces.front().boundaryName == "wall",
+                       "HOHQMesh reader regression: curved boundary label changed.");
+
+  const dgsem::CurvilinearQuadMesh2D mesh(data, reference);
+  dgsem::test::require(mesh.jacobians().minCoeff() > 0.0,
+                       "HOHQMesh reader regression: imported curved mesh Jacobian changed.");
+  const dgsem::FaceGeometry2D wallFace =
+      mesh.faceGeometry(0, dgsem::OrthonormalLegendre2D::kLeftFace);
+  dgsem::test::require(wallFace.x.minCoeff() < -1.0e-3,
+                       "HOHQMesh reader regression: curved wall data was not used.");
+  dgsem::test::require(mesh.faceBoundaryNames()[mesh.elementToFace()(
+                           dgsem::OrthonormalLegendre2D::kLeftFace, 0)] == "wall",
+                           "HOHQMesh reader regression: boundary name assignment changed.");
+}
+
+void testGeneratedHohqCylinderMeshReader() {
+  const std::filesystem::path meshPath =
+      std::filesystem::path(DGSEM_SOURCE_DIR) / "examples/2d/mesh/data" /
+      "hohq_cylinder_quad.mesh";
+  dgsem::test::require(std::filesystem::exists(meshPath),
+                       "Generated HOHQMesh cylinder sample is missing.");
+
+  const dgsem::CurvilinearQuadMeshData2D data =
+      dgsem::readHohqMesh2D(meshPath);
+  dgsem::test::require(data.geometryDegree == 4,
+                       "Generated HOHQMesh cylinder: geometry degree changed.");
+  dgsem::test::require(static_cast<int>(data.cornerPoints.size()) == 108 &&
+                           static_cast<int>(data.elements.size()) == 88 &&
+                           data.topology.numFaces == 196 &&
+                           static_cast<int>(data.curvedFaces.size()) == 24,
+                       "Generated HOHQMesh cylinder: mesh counts changed.");
+
+  int cylinderCurvedFaces = 0;
+  for (const dgsem::CurvedQuadFace2D& curvedFace : data.curvedFaces) {
+    if (curvedFace.boundaryName == "cylinder") {
+      ++cylinderCurvedFaces;
+      for (const dgsem::MeshPoint2D& point : curvedFace.interpolationPoints) {
+        dgsem::test::requireNear(std::hypot(point.x, point.y), 0.35, 1.0e-10,
+                                 "Generated HOHQMesh cylinder: curved wall radius changed.");
+      }
+    }
+  }
+  dgsem::test::require(cylinderCurvedFaces == 24,
+                       "Generated HOHQMesh cylinder: curved boundary labels changed.");
+
+  const dgsem::OrthonormalLegendre2D reference(4);
+  const dgsem::CurvilinearQuadMesh2D mesh(data, reference);
+  dgsem::test::require(mesh.jacobians().minCoeff() > 1.0e-6,
+                       "Generated HOHQMesh cylinder: imported Jacobian is too small.");
+
+  bool sawCylinderBoundary = false;
+  for (const std::string& boundaryName : mesh.faceBoundaryNames()) {
+    sawCylinderBoundary = sawCylinderBoundary || boundaryName == "cylinder";
+  }
+  dgsem::test::require(sawCylinderBoundary,
+                       "Generated HOHQMesh cylinder: cylinder boundary name missing.");
+}
+
+void testHohqMeshReaderBuildsSurfaceTopology() {
+  const std::filesystem::path meshPath =
+      std::filesystem::temp_directory_path() /
+      "dgsem_hohq_surface_topology.mesh";
+
+  {
+    std::ofstream out(meshPath);
+    out << "ISM-V2\n";
+    out << "6 7 2 1\n";
+    out << "0.0 0.0 0.0\n";
+    out << "1.0 0.0 0.0\n";
+    out << "2.0 0.0 0.0\n";
+    out << "0.0 1.0 0.0\n";
+    out << "1.0 1.0 0.0\n";
+    out << "2.0 1.0 0.0\n";
+    out << "1 2 1 0 1 0\n";
+    out << "2 5 1 2 2 4\n";
+    out << "4 5 1 0 3 0\n";
+    out << "1 4 1 0 4 0\n";
+    out << "2 3 2 0 1 0\n";
+    out << "3 6 2 0 2 0\n";
+    out << "5 6 2 0 3 0\n";
+    out << "1 2 5 4\n";
+    out << "0 0 0 0\n";
+    out << "bottom --- top left\n";
+    out << "2 3 6 5\n";
+    out << "0 0 0 0\n";
+    out << "bottom right top ---\n";
+  }
+
+  const dgsem::CurvilinearQuadMeshData2D data =
+      dgsem::readHohqMesh2D(meshPath);
+  std::filesystem::remove(meshPath);
+
+  dgsem::test::require(data.topology.numFaces == 7,
+                       "HOHQMesh reader regression: surface topology face count changed.");
+  const int leftRightFace = data.topology.elementToFace(
+      dgsem::OrthonormalLegendre2D::kRightFace, 0);
+  const int rightLeftFace = data.topology.elementToFace(
+      dgsem::OrthonormalLegendre2D::kLeftFace, 1);
+  dgsem::test::require(leftRightFace == rightLeftFace,
+                       "HOHQMesh reader regression: surface table interface was not shared.");
+  dgsem::test::require(data.topology.faceToElement(0, leftRightFace) == 0 &&
+                           data.topology.faceToElement(1, leftRightFace) == 1,
+                       "HOHQMesh reader regression: surface table interface elements changed.");
+
+  const dgsem::OrthonormalLegendre2D reference(kDegree);
+  const dgsem::CurvilinearQuadMesh2D mesh(data, reference);
+  dgsem::test::require(mesh.numElements() == 2 && mesh.numFaces() == 7 &&
+                           mesh.jacobians().minCoeff() > 0.0,
+                       "HOHQMesh reader regression: surface topology mesh construction failed.");
+}
+
+void testHohqMeshReaderRejectsBadSurfaceOrientation() {
+  const std::filesystem::path meshPath =
+      std::filesystem::temp_directory_path() /
+      "dgsem_hohq_bad_surface_orientation.mesh";
+
+  {
+    std::ofstream out(meshPath);
+    out << "ISM-V2\n";
+    out << "6 7 2 1\n";
+    out << "0.0 0.0 0.0\n";
+    out << "1.0 0.0 0.0\n";
+    out << "2.0 0.0 0.0\n";
+    out << "0.0 1.0 0.0\n";
+    out << "1.0 1.0 0.0\n";
+    out << "2.0 1.0 0.0\n";
+    out << "1 2 1 0 1 0\n";
+    out << "2 5 1 2 2 -4\n";
+    out << "4 5 1 0 3 0\n";
+    out << "1 4 1 0 4 0\n";
+    out << "2 3 2 0 1 0\n";
+    out << "3 6 2 0 2 0\n";
+    out << "5 6 2 0 3 0\n";
+    out << "1 2 5 4\n";
+    out << "0 0 0 0\n";
+    out << "bottom --- top left\n";
+    out << "2 3 6 5\n";
+    out << "0 0 0 0\n";
+    out << "bottom right top ---\n";
+  }
+
+  bool rejected = false;
+  try {
+    (void)dgsem::readHohqMesh2D(meshPath);
+  } catch (const std::exception&) {
+    rejected = true;
+  }
+  std::filesystem::remove(meshPath);
+
+  dgsem::test::require(
+      rejected,
+      "HOHQMesh reader regression: bad surface orientation should be rejected.");
 }
 
 }  // namespace
@@ -221,6 +463,11 @@ int main() {
 
   testUnstructuredQuadTopologyBuilder(reference);
   testPeriodicFacePairCache(reference);
+  testCurvilinearQuadMesh(reference);
+  testHohqMeshReader(reference);
+  testGeneratedHohqCylinderMeshReader();
+  testHohqMeshReaderBuildsSurfaceTopology();
+  testHohqMeshReaderRejectsBadSurfaceOrientation();
 
   return 0;
 }

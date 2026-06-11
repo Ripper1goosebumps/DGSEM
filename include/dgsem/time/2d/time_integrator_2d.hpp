@@ -3,11 +3,13 @@
 #include <string>
 
 #include "dgsem/core/2d/field_2d.hpp"
+#include "dgsem/utils/mpi_compat.hpp"
 
 namespace dgsem {
 
 class DGHyperbolicParabolicOperator2D;
 class DGSpatialOperator2D;
+class StaticLocalMesh2D;
 
 class TimeIntegrator2D {
  public:
@@ -39,9 +41,18 @@ class HyperbolicTimeIntegrator2D : public TimeIntegrator2D {
   void stepHyperbolic(const DGSpatialOperator2D& spatial, Field2D& state,
                       double dt,
                       const HyperbolicStageHook2D& stageHook) const;
+  void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
   virtual void stepHyperbolic(const DGSpatialOperator2D& spatial, Field2D& state,
                               double time, double dt,
                               const HyperbolicStageHook2D& stageHook) const = 0;
+  virtual void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      MPI_Comm communicator) const = 0;
 };
 
 class RK4Integrator2D final : public HyperbolicTimeIntegrator2D {
@@ -51,6 +62,11 @@ class RK4Integrator2D final : public HyperbolicTimeIntegrator2D {
   void stepHyperbolic(const DGSpatialOperator2D& spatial, Field2D& state,
                       double time, double dt,
                       const HyperbolicStageHook2D& stageHook) const override;
+  void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      MPI_Comm communicator) const override;
 };
 
 class SSPRK3Integrator2D final : public HyperbolicTimeIntegrator2D {
@@ -60,6 +76,11 @@ class SSPRK3Integrator2D final : public HyperbolicTimeIntegrator2D {
   void stepHyperbolic(const DGSpatialOperator2D& spatial, Field2D& state,
                       double time, double dt,
                       const HyperbolicStageHook2D& stageHook) const override;
+  void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      MPI_Comm communicator) const override;
 };
 
 class HyperbolicParabolicTimeIntegrator2D : public TimeIntegrator2D {

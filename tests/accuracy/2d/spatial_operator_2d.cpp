@@ -1,7 +1,9 @@
 #include "tests/common/test_utils_2d.hpp"
 
 #include <cmath>
+#include <filesystem>
 #include <memory>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -118,8 +120,39 @@ std::shared_ptr<dgsem::UnstructuredQuadMesh2D> makePeriodicUnstructuredQuadMesh(
                                                          reference);
 }
 
+std::shared_ptr<dgsem::CurvilinearQuadMesh2D> makeImportedHohqCylinderMesh(
+    const dgsem::OrthonormalLegendre2D& reference) {
+  const std::filesystem::path meshPath =
+      std::filesystem::path(DGSEM_SOURCE_DIR) / "examples/2d/mesh/data" /
+      "hohq_cylinder_quad.mesh";
+  dgsem::CurvilinearQuadMeshData2D data = dgsem::readHohqMesh2D(meshPath);
+  return std::make_shared<dgsem::CurvilinearQuadMesh2D>(std::move(data), reference);
+}
+
+void registerCopyBoundariesForMesh(
+    const dgsem::Mesh2D& mesh, dgsem::HyperbolicBoundaryRegistry2D& registry) {
+  auto copyBoundary = std::make_shared<CopyBoundary2D>();
+  std::set<std::string> boundaryNames;
+  for (const std::string& name : mesh.faceBoundaryNames()) {
+    if (!name.empty()) {
+      boundaryNames.insert(name);
+    }
+  }
+  for (const std::string& name : boundaryNames) {
+    registry.registerBoundary(name, copyBoundary);
+  }
+}
+
 double maxAbs(const dgsem::Field2D& field, int variable = 0) {
   return field.var(variable).cwiseAbs().maxCoeff();
+}
+
+double maxAbsAllVariables(const dgsem::Field2D& field) {
+  double maximum = 0.0;
+  for (int variable = 0; variable < field.numVars(); ++variable) {
+    maximum = std::max(maximum, field.var(variable).cwiseAbs().maxCoeff());
+  }
+  return maximum;
 }
 
 }  // namespace
@@ -228,6 +261,33 @@ int main() {
     const double periodicRhsMax = maxAbs(rhs);
     require(periodicRhsMax < 1.0e-12,
             "Explicit periodic face pairs should preserve constant states on unstructured quads.");
+  }
+
+  {
+    const dgsem::OrthonormalLegendre2D reference(4);
+    auto mesh = makeImportedHohqCylinderMesh(reference);
+    auto equation = std::make_shared<dgsem::EulerEquation2D>(1.4);
+    auto flux = std::make_shared<dgsem::HLLCFlux2D>();
+    auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
+    registerCopyBoundariesForMesh(*mesh, *boundary);
+    auto volumeIntegral =
+        std::make_shared<dgsem::FluxDifferencingVolumeIntegral2D>(
+            std::make_shared<dgsem::EulerRanochaFlux2D>());
+    dgsem::DGSpatialOperator2D spatial(reference, mesh, equation, flux, boundary,
+                                       volumeIntegral);
+
+    const Eigen::Vector4d freeStream =
+        equation->primitiveToConservative(1.2, 0.35, -0.08, 1.0);
+    const dgsem::Field2D constantState =
+        spatial.sample([&](double, double) { return freeStream; });
+    const dgsem::Field2D rhs = spatial.computeHyperbolicRHS(constantState);
+    require(maxAbsAllVariables(rhs) < 1.0e-10,
+            "Imported HOHQMesh curvilinear quad should preserve Euler free stream.");
+
+    dgsem::DGSolver2D solver(spatial, std::make_shared<dgsem::SSPRK3Integrator2D>());
+    const double dt = solver.estimateHyperbolicDt(constantState, 0.05);
+    require(std::isfinite(dt) && dt > 0.0,
+            "Imported HOHQMesh curvilinear quad should support Euler CFL estimation.");
   }
 
   return 0;

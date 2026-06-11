@@ -5,9 +5,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(DGSEM_ENABLE_OPENMP "Enable OpenMP parallel loops" ON)
-
 enable_testing()
+
+option(DGSEM_ENABLE_MPI "Build DGSEM with MPI support" ON)
 
 find_package(Eigen3 3.3 QUIET NO_MODULE)
 if (NOT Eigen3_FOUND)
@@ -20,6 +20,15 @@ if (NOT Eigen3_FOUND)
   endif()
 endif()
 
+if (DGSEM_ENABLE_MPI)
+  find_package(MPI REQUIRED)
+endif()
+
+set(DGSEM_UTILS_SOURCES
+  src/utils/mpi_environment.cpp
+  src/utils/mpi_logger.cpp
+)
+
 set(DGSEM1D_CORE_SOURCES
   src/core/1d/reference_element_1d.cpp
   src/core/1d/mesh_1d.cpp
@@ -31,7 +40,13 @@ set(DGSEM2D_CORE_SOURCES
   src/core/2d/field_2d.cpp
   src/core/2d/mesh_cache_2d.cpp
   src/core/2d/mesh_2d.cpp
+  src/core/2d/mpi_interface_exchange_2d.cpp
+  src/core/2d/static_element_partition_2d.cpp
+  src/core/2d/static_local_mesh_2d.cpp
   src/core/2d/quad/cartesian_quad_mesh_2d.cpp
+  src/core/2d/quad/curvilinear_quad_geometry_2d.cpp
+  src/core/2d/quad/curvilinear_quad_mesh_2d.cpp
+  src/core/2d/quad/hohq_mesh_reader_2d.cpp
   src/core/2d/quad/quad_geometry_2d.cpp
   src/core/2d/quad/quad_mesh_generator_2d.cpp
   src/core/2d/quad/quad_topology_builder_2d.cpp
@@ -95,6 +110,7 @@ set(DGSEM2D_TIME_SOURCES
 )
 
 add_library(dgsem
+  ${DGSEM_UTILS_SOURCES}
   ${DGSEM1D_CORE_SOURCES}
   ${DGSEM2D_CORE_SOURCES}
   ${DGSEM1D_EQUATION_SOURCES}
@@ -111,32 +127,11 @@ add_library(dgsem
 
 target_include_directories(dgsem PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(dgsem PUBLIC Eigen3::Eigen)
-
-if (DGSEM_ENABLE_OPENMP)
-  find_package(OpenMP QUIET)
-  if (OpenMP_CXX_FOUND)
-    target_link_libraries(dgsem PUBLIC OpenMP::OpenMP_CXX)
-    target_compile_definitions(dgsem PUBLIC DGSEM_USE_OPENMP=1)
-  elseif (APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    set(DGSEM_LIBOMP_PREFIX "")
-    foreach(candidate "/opt/homebrew/opt/libomp" "/usr/local/opt/libomp")
-      if (EXISTS "${candidate}/include/omp.h" AND EXISTS "${candidate}/lib/libomp.dylib")
-        set(DGSEM_LIBOMP_PREFIX "${candidate}")
-        break()
-      endif()
-    endforeach()
-
-    if (DGSEM_LIBOMP_PREFIX)
-      target_compile_options(dgsem PUBLIC -Xpreprocessor -fopenmp)
-      target_include_directories(dgsem PUBLIC "${DGSEM_LIBOMP_PREFIX}/include")
-      target_link_libraries(dgsem PUBLIC "${DGSEM_LIBOMP_PREFIX}/lib/libomp.dylib")
-      target_compile_definitions(dgsem PUBLIC DGSEM_USE_OPENMP=1)
-    else()
-      message(WARNING "DGSEM_ENABLE_OPENMP=ON, but libomp was not found.")
-    endif()
-  else()
-    message(WARNING "DGSEM_ENABLE_OPENMP=ON, but OpenMP was not found.")
-  endif()
+if (DGSEM_ENABLE_MPI)
+  target_link_libraries(dgsem PUBLIC MPI::MPI_CXX)
+  target_compile_definitions(dgsem PUBLIC DGSEM_USE_MPI=1)
+else()
+  target_compile_definitions(dgsem PUBLIC DGSEM_USE_MPI=0)
 endif()
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -177,6 +172,8 @@ add_dgsem_example(mesh_test examples/1d/mesh/mesh_test.cpp)
 
 add_dgsem_example(dgsem2d_structured_mesh_example
   examples/2d/mesh/main_structured_quad_mesh.cpp)
+add_dgsem_example(dgsem2d_imported_hohq_quad_mesh_example
+  examples/2d/mesh/main_imported_hohq_quad_mesh.cpp)
 add_dgsem_example(dgsem2d_linear_advection_example
   examples/2d/advection/main_2d_linear_advection.cpp)
 add_dgsem_example(dgsem2d_unstructured_quad_linear_advection_example
@@ -193,6 +190,8 @@ add_dgsem_example(dgsem2d_euler_isentropic_vortex_surface_flux_comparison
   examples/2d/euler/compare_2d_euler_isentropic_vortex_surface_fluxes.cpp)
 add_dgsem_example(dgsem2d_euler_double_mach_reflection_example
   examples/2d/euler/main_2d_euler_double_mach_reflection.cpp)
+add_dgsem_example(dgsem2d_euler_imported_hohq_cylinder_example
+  examples/2d/euler/main_2d_euler_imported_hohq_cylinder.cpp)
 add_dgsem_example(dgsem2d_navier_stokes_couette_flow_example
   examples/2d/navier_stokes/main_2d_navier_stokes_couette_flow.cpp)
 add_dgsem_example(dgsem2d_navier_stokes_poiseuille_flow_example
@@ -201,6 +200,8 @@ add_dgsem_example(dgsem2d_navier_stokes_mms_convergence
   examples/2d/navier_stokes/convergence_study_2d_navier_stokes_mms.cpp)
 add_dgsem_example(dgsem2d_navier_stokes_flat_plate_boundary_layer_example
   examples/2d/navier_stokes/main_2d_navier_stokes_flat_plate_boundary_layer.cpp)
+add_dgsem_example(dgsem2d_navier_stokes_imported_hohq_cylinder_example
+  examples/2d/navier_stokes/main_2d_navier_stokes_imported_hohq_cylinder.cpp)
 add_dgsem_example(dgsem2d_navier_stokes_periodic_viscous_vortex_example
   examples/2d/navier_stokes/main_2d_navier_stokes_periodic_viscous_vortex.cpp)
 add_dgsem_example(dgsem2d_navier_stokes_taylor_green_vortex_example

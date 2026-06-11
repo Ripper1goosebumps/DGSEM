@@ -54,4 +54,5 @@ class Mesh2D {
 }  // namespace dgsem
 
 #include "dgsem/core/2d/quad/cartesian_quad_mesh_2d.hpp"
+#include "dgsem/core/2d/quad/curvilinear_quad_mesh_2d.hpp"
 #include "dgsem/core/2d/quad/unstructured_quad_mesh_2d.hpp"

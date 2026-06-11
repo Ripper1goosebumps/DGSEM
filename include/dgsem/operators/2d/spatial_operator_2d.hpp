@@ -10,9 +10,11 @@
 #include "dgsem/core/2d/mesh_cache_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
+#include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/equation_2d.hpp"
 #include "dgsem/fluxes/2d/hyperbolic_numerical_flux_2d.hpp"
 #include "dgsem/operators/2d/volume_integral_2d.hpp"
+#include "dgsem/utils/mpi_compat.hpp"
 
 namespace dgsem {
 
@@ -48,13 +50,41 @@ class DGSpatialOperator2D {
   Field2D sampleScalar(const std::function<double(double, double)>& initializer) const;
 
   double estimateHyperbolicDt(const Field2D& state, double cfl) const;
+  double estimateGlobalHyperbolicDt(
+      const Field2D& state, double cfl,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  double variableL2Norm(const Field2D& field, int variable) const;
+  double globalVariableL2Norm(
+      const Field2D& field, int variable,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
   Field2D computeHyperbolicRHS(const Field2D& U) const;
   Field2D computeHyperbolicRHS(const Field2D& U, double time) const;
+  Field2D computeHyperbolicRHSWithInteriorFaces(const Field2D& U) const;
+  Field2D computeHyperbolicRHSWithInteriorFaces(const Field2D& U,
+                                                double time) const;
+  Field2D computeHyperbolicRHSWithMPIInterfaceFaces(
+      const Field2D& U, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeHyperbolicRHSWithMPIInterfaceFaces(
+      const Field2D& U, double time, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
 
  private:
+  enum class HyperbolicBoundaryAssembly2D {
+    kNone,
+    kAll,
+    kPhysicalOnly,
+  };
+
   void validateField(const Field2D& U) const;
+  void validateVariableIndex(int variable, const char* context) const;
+  double weightedVariableSquareIntegral(const Field2D& field,
+                                        int variable) const;
+  double domainAreaIntegral() const;
   HyperbolicFaceGeometry2D boundaryFaceGeometry(const BoundaryFaceCache2D& boundaryCache,
                                                 int localNode) const;
+  Field2D computeHyperbolicRHS(const Field2D& U, double time,
+                               HyperbolicBoundaryAssembly2D boundaryAssembly) const;
 
   OrthonormalLegendre2D reference_;
   std::shared_ptr<Mesh2D> mesh_;

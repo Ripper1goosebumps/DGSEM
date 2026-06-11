@@ -8,8 +8,11 @@
 #include "dgsem/fluxes/2d/hyperbolic_numerical_flux_2d.hpp"
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
 #include "dgsem/time/2d/time_integrator_2d.hpp"
+#include "dgsem/utils/mpi_compat.hpp"
 
 namespace dgsem {
+
+class StaticLocalMesh2D;
 
 class DGSolver2D {
  public:
@@ -44,14 +47,33 @@ class DGSolver2D {
 
   void advanceOneStepHyperbolic(Field2D& state, double dt) const;
   void advanceOneStepHyperbolic(Field2D& state, double time, double dt) const;
+  void advanceOneStepHyperbolicWithMPIInterfaceFaces(
+      Field2D& state, double time, double dt,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
   double estimateHyperbolicDt(const Field2D& state, double cfl) const;
+  double estimateGlobalHyperbolicDt(
+      const Field2D& state, double cfl,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
   Field2D computeHyperbolicRHS(const Field2D& state) const;
   Field2D computeHyperbolicRHS(const Field2D& state, double time) const;
+  double variableL2Norm(const Field2D& field, int variable) const;
+  double globalVariableL2Norm(
+      const Field2D& field, int variable,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
 
   Field2D solveHyperbolic(const Field2D& initialState, double t0, double tEnd,
                           double dt) const;
   Field2D solveHyperbolicWithCfl(const Field2D& initialState, double t0, double tEnd,
                                  double cfl) const;
+  Field2D solveHyperbolicWithMPIInterfaceFaces(
+      const Field2D& initialState, double t0, double tEnd, double dt,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D solveHyperbolicWithGlobalCflAndMPIInterfaceFaces(
+      const Field2D& initialState, double t0, double tEnd, double cfl,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
 
  private:
   DGSpatialOperator2D spatial_;

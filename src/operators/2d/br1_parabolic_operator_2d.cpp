@@ -1,7 +1,5 @@
 #include "dgsem/operators/2d/br1_parabolic_operator_2d.hpp"
 
-#include "dgsem/utils/parallel.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -116,7 +114,6 @@ Field2D BR1ParabolicOperator2D::computeGradientVariables(
   Field2D gradientVariables(numGradientVariables(), numNodesPerElement(),
                             numElements());
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int element = 0; element < numElements(); ++element) {
     for (int node = 0; node < numNodesPerElement(); ++node) {
       const Eigen::VectorXd conservative =
@@ -144,9 +141,6 @@ double BR1ParabolicOperator2D::estimateParabolicDt(
   const double spectralScale = n * n * n * n;
   double maxDiffusiveScale = 0.0;
 
-#ifdef DGSEM_USE_OPENMP
-#pragma omp parallel for schedule(static) reduction(max : maxDiffusiveScale)
-#endif
   for (int element = 0; element < numElements(); ++element) {
     for (int node = 0; node < numNodesPerElement(); ++node) {
       const Eigen::VectorXd conservative =
@@ -239,7 +233,6 @@ ParabolicGradient2D BR1ParabolicOperator2D::computeGradientFromVariables(
         }
       };
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int interfaceIndex = 0;
        interfaceIndex < static_cast<int>(meshCache_.interfaces.size());
        ++interfaceIndex) {
@@ -269,7 +262,6 @@ ParabolicGradient2D BR1ParabolicOperator2D::computeGradientFromVariables(
     }
   }
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int boundaryIndex = 0;
        boundaryIndex < static_cast<int>(meshCache_.boundaryFaces.size());
        ++boundaryIndex) {
@@ -334,7 +326,6 @@ Field2D BR1ParabolicOperator2D::computeParabolicRHS(
     fluxYValues.emplace_back(np, K);
   }
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int element = 0; element < K; ++element) {
     for (int node = 0; node < np; ++node) {
       const Eigen::VectorXd variables =
@@ -397,7 +388,6 @@ Field2D BR1ParabolicOperator2D::computeParabolicRHS(
         }
       };
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int interfaceIndex = 0;
        interfaceIndex < static_cast<int>(meshCache_.interfaces.size());
        ++interfaceIndex) {
@@ -450,7 +440,6 @@ Field2D BR1ParabolicOperator2D::computeParabolicRHS(
     }
   }
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int boundaryIndex = 0;
        boundaryIndex < static_cast<int>(meshCache_.boundaryFaces.size());
        ++boundaryIndex) {

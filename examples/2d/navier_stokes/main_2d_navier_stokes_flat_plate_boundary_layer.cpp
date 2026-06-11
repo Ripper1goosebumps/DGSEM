@@ -35,7 +35,7 @@ constexpr double kReynoldsLength = 1.0e5;
 constexpr double kDynamicViscosity =
     kDensityInf * kVelocityInf * kReferenceLength / kReynoldsLength;
 constexpr double kLeadingEdgeRegularization = 0.01;
-constexpr double kEndTime = 0.4;
+constexpr double kEndTime = 1.0;
 constexpr double kCfl = 0.5;
 constexpr double kCflParabolic = 5.0;
 constexpr int kDegree = 3;

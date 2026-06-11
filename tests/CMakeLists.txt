@@ -2,9 +2,59 @@ function(add_dgsem_regression_test target source label)
   add_executable(${target} ${source})
   target_link_libraries(${target} PRIVATE dgsem)
   target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+  target_compile_definitions(${target} PRIVATE
+    DGSEM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   add_test(NAME ${target} COMMAND ${target})
   set_tests_properties(${target} PROPERTIES LABELS ${label})
 endfunction()
+
+if (DGSEM_ENABLE_MPI)
+  function(add_dgsem_mpi_regression_test target source label num_procs)
+    add_executable(${target} ${source})
+    target_link_libraries(${target} PRIVATE dgsem)
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_compile_definitions(${target} PRIVATE
+      DGSEM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    add_test(NAME ${target}
+      COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${num_procs}
+              $<TARGET_FILE:${target}>)
+    set_tests_properties(${target} PROPERTIES LABELS ${label})
+    if (APPLE)
+      set_tests_properties(${target} PROPERTIES
+        ENVIRONMENT "HYDRA_IFACE=lo0;FI_PROVIDER=tcp")
+    endif()
+  endfunction()
+
+  add_dgsem_mpi_regression_test(dgsem_test_mpi_environment
+    ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/mpi_environment.cpp
+    accuracy
+    2)
+
+  add_dgsem_mpi_regression_test(dgsem_test_mpi_logger
+    ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/mpi_logger.cpp
+    accuracy
+    3)
+
+  add_dgsem_mpi_regression_test(dgsem_test_static_element_partition_2d
+    ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/static_element_partition_2d.cpp
+    accuracy
+    4)
+
+  add_dgsem_mpi_regression_test(dgsem_test_static_local_mesh_2d
+    ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/static_local_mesh_2d.cpp
+    accuracy
+    4)
+
+  add_dgsem_mpi_regression_test(dgsem_test_euler_local_volume_rhs_2d
+    ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/euler_local_volume_rhs_2d.cpp
+    accuracy
+    4)
+
+  add_dgsem_mpi_regression_test(dgsem_test_euler_partitioned_rhs_2d
+    ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/euler_partitioned_rhs_2d.cpp
+    accuracy
+    4)
+endif()
 
 add_dgsem_regression_test(dgsem1d_test_advection_sine_accuracy
   ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/1d/advection_sine_accuracy.cpp

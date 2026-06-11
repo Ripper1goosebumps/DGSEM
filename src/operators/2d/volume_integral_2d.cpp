@@ -2,7 +2,6 @@
 
 #include "dgsem/equations/2d/euler_2d.hpp"
 #include "dgsem/fluxes/2d/hyperbolic_numerical_flux_2d.hpp"
-#include "dgsem/utils/parallel.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -150,7 +149,6 @@ Field2D computeSubcellFiniteVolumeRHS(
   Field2D rhs(numVars, np, numElements);
   rhs.setZero();
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int element = 0; element < numElements; ++element) {
     std::vector<Eigen::VectorXd> fluxXAlongR((np1d + 1) * np1d);
     std::vector<Eigen::VectorXd> fluxYAlongR((np1d + 1) * np1d);
@@ -302,7 +300,6 @@ Field2D StandardVolumeIntegral2D::computeVolumeRHS(
     fluxYValues.emplace_back(np, numElements);
   }
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int e = 0; e < numElements; ++e) {
     for (int i = 0; i < np; ++i) {
       const Eigen::VectorXd nodalState = stateAtNode(state, i, e);
@@ -362,7 +359,6 @@ Field2D FluxDifferencingVolumeIntegral2D::computeVolumeRHS(
   Field2D rhs(numVars, np, numElements);
   rhs.setZero();
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int e = 0; e < numElements; ++e) {
     for (int i = 0; i < np; ++i) {
       const Eigen::VectorXd leftState = stateAtNode(state, i, e);
@@ -435,7 +431,6 @@ Field2D VolumeIntegralShockCapturingHG2D::computeVolumeRHS(
       computeSubcellFiniteVolumeRHS(reference, mesh, equation, lowOrderFlux(), state);
   Field2D rhs = Field2D::zerosLike(highOrderRhs);
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int element = 0; element < mesh.numElements(); ++element) {
     const double alphaElement = alpha(element);
     const double highOrderWeight = 1.0 - alphaElement;

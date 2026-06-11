@@ -2,7 +2,6 @@
 
 #include "dgsem/core/2d/mesh_cache_2d.hpp"
 #include "dgsem/equations/2d/euler_2d.hpp"
-#include "dgsem/utils/parallel.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -107,7 +106,6 @@ Eigen::VectorXd HennemannGassnerShockIndicator2D::computeAlpha(
       reference.vandermonde().colPivHouseholderQr().solve(
           Eigen::MatrixXd::Identity(np, np));
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int element = 0; element < numElements; ++element) {
     Eigen::VectorXd nodalIndicator(np);
     for (int node = 0; node < np; ++node) {

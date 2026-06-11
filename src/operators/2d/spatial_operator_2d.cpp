@@ -1,6 +1,7 @@
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
 
-#include "dgsem/utils/parallel.hpp"
+#include "dgsem/core/2d/mpi_interface_exchange_2d.hpp"
+#include "dgsem/utils/mpi_environment.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,11 @@ Eigen::VectorXd stateAtNode(const Field2D& field, int node, int element) {
     state(v) = field.var(v)(node, element);
   }
   return state;
+}
+
+bool isMPIBoundaryName(const std::string& boundaryName) {
+  return boundaryName.rfind("mpi_rank_", 0) == 0 ||
+         boundaryName.rfind("mpi_periodic_rank_", 0) == 0;
 }
 
 }  // namespace
@@ -110,6 +116,42 @@ void DGSpatialOperator2D::validateField(const Field2D& U) const {
   }
 }
 
+void DGSpatialOperator2D::validateVariableIndex(int variable,
+                                                const char* context) const {
+  if (variable < 0 || variable >= numVariables()) {
+    throw std::out_of_range(std::string(context) +
+                            " variable index out of range.");
+  }
+}
+
+double DGSpatialOperator2D::weightedVariableSquareIntegral(
+    const Field2D& field, int variable) const {
+  validateField(field);
+  validateVariableIndex(variable,
+                        "DGSpatialOperator2D::weightedVariableSquareIntegral");
+
+  double integral = 0.0;
+  for (int element = 0; element < numElements(); ++element) {
+    for (int node = 0; node < numNodesPerElement(); ++node) {
+      const double weight =
+          reference_.weights()(node) * mesh_->jacobians()(node, element);
+      const double value = field.var(variable)(node, element);
+      integral += weight * value * value;
+    }
+  }
+  return integral;
+}
+
+double DGSpatialOperator2D::domainAreaIntegral() const {
+  double area = 0.0;
+  for (int element = 0; element < numElements(); ++element) {
+    for (int node = 0; node < numNodesPerElement(); ++node) {
+      area += reference_.weights()(node) * mesh_->jacobians()(node, element);
+    }
+  }
+  return area;
+}
+
 HyperbolicFaceGeometry2D DGSpatialOperator2D::boundaryFaceGeometry(
     const BoundaryFaceCache2D& boundaryCache, int localNode) const {
   const int element = boundaryCache.element;
@@ -138,9 +180,6 @@ double DGSpatialOperator2D::estimateHyperbolicDt(const Field2D& state,
   const double spectralScale = static_cast<double>(2 * reference_.degree() + 1);
   double maxTransportScale = 0.0;
 
-#ifdef DGSEM_USE_OPENMP
-#pragma omp parallel for schedule(static) reduction(max : maxTransportScale)
-#endif
   for (int e = 0; e < numElements(); ++e) {
     for (int i = 0; i < numNodesPerElement(); ++i) {
       const Eigen::VectorXd nodalState = stateAtNode(state, i, e);
@@ -162,12 +201,141 @@ double DGSpatialOperator2D::estimateHyperbolicDt(const Field2D& state,
   return cfl / (spectralScale * maxTransportScale);
 }
 
+double DGSpatialOperator2D::estimateGlobalHyperbolicDt(
+    const Field2D& state, double cfl, MPI_Comm communicator) const {
+  const double localDt = estimateHyperbolicDt(state, cfl);
+  return mpiAllReduceMin(localDt, communicator);
+}
+
+double DGSpatialOperator2D::variableL2Norm(const Field2D& field,
+                                           int variable) const {
+  const double integral = weightedVariableSquareIntegral(field, variable);
+  const double area = domainAreaIntegral();
+  if (area <= 0.0) {
+    throw std::runtime_error(
+        "DGSpatialOperator2D::variableL2Norm requires positive area.");
+  }
+  return std::sqrt(integral / area);
+}
+
+double DGSpatialOperator2D::globalVariableL2Norm(
+    const Field2D& field, int variable, MPI_Comm communicator) const {
+  const double localIntegral =
+      weightedVariableSquareIntegral(field, variable);
+  const double localArea = domainAreaIntegral();
+  const double globalIntegral = mpiAllReduceSum(localIntegral, communicator);
+  const double globalArea = mpiAllReduceSum(localArea, communicator);
+  if (globalArea <= 0.0) {
+    throw std::runtime_error(
+        "DGSpatialOperator2D::globalVariableL2Norm requires positive global area.");
+  }
+  return std::sqrt(globalIntegral / globalArea);
+}
+
 Field2D DGSpatialOperator2D::computeHyperbolicRHS(const Field2D& U) const {
   return computeHyperbolicRHS(U, 0.0);
 }
 
 Field2D DGSpatialOperator2D::computeHyperbolicRHS(const Field2D& U,
                                                   double time) const {
+  return computeHyperbolicRHS(U, time, HyperbolicBoundaryAssembly2D::kAll);
+}
+
+Field2D DGSpatialOperator2D::computeHyperbolicRHSWithInteriorFaces(
+    const Field2D& U) const {
+  return computeHyperbolicRHSWithInteriorFaces(U, 0.0);
+}
+
+Field2D DGSpatialOperator2D::computeHyperbolicRHSWithInteriorFaces(
+    const Field2D& U, double time) const {
+  return computeHyperbolicRHS(U, time, HyperbolicBoundaryAssembly2D::kNone);
+}
+
+Field2D DGSpatialOperator2D::computeHyperbolicRHSWithMPIInterfaceFaces(
+    const Field2D& U, const StaticLocalMesh2D& localMesh,
+    MPI_Comm communicator) const {
+  return computeHyperbolicRHSWithMPIInterfaceFaces(U, 0.0, localMesh,
+                                                   communicator);
+}
+
+Field2D DGSpatialOperator2D::computeHyperbolicRHSWithMPIInterfaceFaces(
+    const Field2D& U, double time, const StaticLocalMesh2D& localMesh,
+    MPI_Comm communicator) const {
+  validateField(U);
+  if (localMesh.numLocalElements() != numElements()) {
+    throw std::invalid_argument(
+        "DGSpatialOperator2D MPI RHS local mesh element count mismatch.");
+  }
+
+  Field2D rhs = computeHyperbolicRHS(
+      U, time, HyperbolicBoundaryAssembly2D::kPhysicalOnly);
+  const std::vector<Eigen::MatrixXd> ghostFaceStates =
+      exchangeMPIInterfaceFaceStates2D(U, localMesh, reference_, communicator);
+  if (ghostFaceStates.size() != localMesh.mpiInterfaceFaces().size()) {
+    throw std::invalid_argument(
+        "DGSpatialOperator2D MPI RHS ghost state count mismatch.");
+  }
+
+  const int nfp = numFaceNodes();
+  const int K = numElements();
+  const int faceRows = OrthonormalLegendre2D::kNumFaces * nfp;
+  const Eigen::MatrixXd& LIFT = reference_.liftMatrix();
+  const Eigen::MatrixXi& faceNodeIndices = reference_.faceNodeIndices();
+
+  std::vector<Eigen::MatrixXd> faceFluxDeltas;
+  faceFluxDeltas.reserve(numVariables());
+  for (int v = 0; v < numVariables(); ++v) {
+    faceFluxDeltas.emplace_back(Eigen::MatrixXd::Zero(faceRows, K));
+  }
+
+  for (int interfaceIndex = 0;
+       interfaceIndex < static_cast<int>(localMesh.mpiInterfaceFaces().size());
+       ++interfaceIndex) {
+    const StaticMeshMPIInterfaceFace2D& interfaceFace =
+        localMesh.mpiInterfaceFaces()[interfaceIndex];
+    const Eigen::MatrixXd& ghostState = ghostFaceStates[interfaceIndex];
+    if (ghostState.rows() != nfp || ghostState.cols() != numVariables()) {
+      throw std::invalid_argument(
+          "DGSpatialOperator2D MPI RHS ghost state shape mismatch.");
+    }
+
+    const int element = interfaceFace.localElement;
+    const int localFace = interfaceFace.localFaceInElement;
+    for (int localNode = 0; localNode < nfp; ++localNode) {
+      const int faceRow = localFace * nfp + localNode;
+      const int interiorNode = faceNodeIndices(localFace, localNode);
+      const Eigen::VectorXd minusState = stateAtNode(U, interiorNode, element);
+      Eigen::VectorXd plusState(numVariables());
+      for (int v = 0; v < numVariables(); ++v) {
+        plusState(v) = ghostState(localNode, v);
+      }
+
+      const Eigen::Vector2d normal(mesh_->faceNormalsX()(faceRow, element),
+                                   mesh_->faceNormalsY()(faceRow, element));
+      const Eigen::VectorXd interfaceFlux =
+          numericalFlux().evaluate(equation(), minusState, plusState, normal);
+      const Eigen::VectorXd interiorNormalFlux =
+          equation().normalFlux(minusState, normal);
+      const double liftScale =
+          mesh_->faceJacobians()(faceRow, element) /
+          mesh_->jacobians()(interiorNode, element);
+      for (int v = 0; v < numVariables(); ++v) {
+        faceFluxDeltas[v](faceRow, element) =
+            (interfaceFlux(v) - interiorNormalFlux(v)) * liftScale;
+      }
+    }
+  }
+
+  for (int v = 0; v < numVariables(); ++v) {
+    rhs.var(v) -= LIFT * faceFluxDeltas[v];
+  }
+
+  return rhs;
+}
+
+Field2D DGSpatialOperator2D::computeHyperbolicRHS(
+    const Field2D& U, double time,
+    HyperbolicBoundaryAssembly2D boundaryAssembly) const {
   validateField(U);
 
   const int np = numNodesPerElement();
@@ -201,7 +369,6 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHS(const Field2D& U,
     }
   };
 
-  DGSEM_OMP_PARALLEL_FOR
   for (int interfaceIndex = 0;
        interfaceIndex < static_cast<int>(meshCache_.interfaces.size());
        ++interfaceIndex) {
@@ -231,29 +398,36 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHS(const Field2D& U,
     }
   }
 
-  DGSEM_OMP_PARALLEL_FOR
-  for (int boundaryIndex = 0;
-       boundaryIndex < static_cast<int>(meshCache_.boundaryFaces.size());
-       ++boundaryIndex) {
-    const BoundaryFaceCache2D& boundaryCache = meshCache_.boundaryFaces[boundaryIndex];
-    const int element = boundaryCache.element;
-    const int localFace = boundaryCache.localFace;
+  if (boundaryAssembly != HyperbolicBoundaryAssembly2D::kNone) {
+    for (int boundaryIndex = 0;
+         boundaryIndex < static_cast<int>(meshCache_.boundaryFaces.size());
+         ++boundaryIndex) {
+      const BoundaryFaceCache2D& boundaryCache =
+          meshCache_.boundaryFaces[boundaryIndex];
+      if (boundaryAssembly ==
+              HyperbolicBoundaryAssembly2D::kPhysicalOnly &&
+          isMPIBoundaryName(boundaryCache.boundaryName)) {
+        continue;
+      }
+      const int element = boundaryCache.element;
+      const int localFace = boundaryCache.localFace;
 
-    for (int localNode = 0; localNode < nfp; ++localNode) {
-      const int faceRow = localFace * nfp + localNode;
-      const int interiorNode = faceNodeIndices(localFace, localNode);
-      const Eigen::VectorXd minusState = stateAtNode(U, interiorNode, element);
-      const Eigen::VectorXd plusState = hyperbolicBoundary().exteriorState(
-          equation(), boundaryFaceGeometry(boundaryCache, localNode), minusState,
-          time);
+      for (int localNode = 0; localNode < nfp; ++localNode) {
+        const int faceRow = localFace * nfp + localNode;
+        const int interiorNode = faceNodeIndices(localFace, localNode);
+        const Eigen::VectorXd minusState = stateAtNode(U, interiorNode, element);
+        const Eigen::VectorXd plusState = hyperbolicBoundary().exteriorState(
+            equation(), boundaryFaceGeometry(boundaryCache, localNode),
+            minusState, time);
 
-      const Eigen::Vector2d normal(mesh_->faceNormalsX()(faceRow, element),
-                                   mesh_->faceNormalsY()(faceRow, element));
-      const Eigen::VectorXd faceNumericalFlux =
-          numericalFlux().evaluate(equation(), minusState, plusState, normal);
+        const Eigen::Vector2d normal(mesh_->faceNormalsX()(faceRow, element),
+                                     mesh_->faceNormalsY()(faceRow, element));
+        const Eigen::VectorXd faceNumericalFlux =
+            numericalFlux().evaluate(equation(), minusState, plusState, normal);
 
-      addFaceDelta(element, localFace, localNode, interiorNode, minusState,
-                   faceNumericalFlux);
+        addFaceDelta(element, localFace, localNode, interiorNode, minusState,
+                     faceNumericalFlux);
+      }
     }
   }
 
