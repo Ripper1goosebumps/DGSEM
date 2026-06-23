@@ -192,8 +192,12 @@ add_dgsem_example(dgsem2d_euler_isentropic_vortex_surface_flux_comparison
 add_dgsem_example(dgsem2d_euler_double_mach_reflection_example
   examples/2d/euler/main_2d_euler_double_mach_reflection.cpp)
 if (DGSEM_ENABLE_MPI)
+  add_dgsem_example(dgsem2d_linear_advection_convergence_mpi
+    examples/2d/advection/convergence_study_2d_linear_advection_mpi.cpp)
   add_dgsem_example(dgsem2d_euler_periodic_mpi_example
     examples/2d/euler/main_2d_euler_periodic_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_isentropic_vortex_convergence_mpi
+    examples/2d/euler/convergence_study_2d_euler_isentropic_vortex_mpi.cpp)
   add_dgsem_example(dgsem2d_euler_double_mach_reflection_mpi_example
     examples/2d/euler/main_2d_euler_double_mach_reflection_mpi.cpp)
   add_dgsem_example(dgsem2d_euler_imported_hohq_cylinder_mpi_example
