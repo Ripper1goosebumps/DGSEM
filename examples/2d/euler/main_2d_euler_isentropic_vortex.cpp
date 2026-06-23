@@ -23,11 +23,11 @@ constexpr double kPressureBackground = 1.0;
 constexpr double kCenterX0 = 5.0;
 constexpr double kCenterY0 = 5.0;
 constexpr double kVortexStrength = 5.0;
-constexpr double kEndTime = 2.0;
+constexpr double kEndTime = 10.0;
 constexpr double kCfl = 0.3;
 constexpr int kDegree = 3;
-constexpr int kNumElementsX = 10;
-constexpr int kNumElementsY = 10;
+constexpr int kNumElementsX = 20;
+constexpr int kNumElementsY = 20;
 
 struct PrimitiveState {
   double density = 0.0;

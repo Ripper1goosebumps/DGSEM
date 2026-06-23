@@ -27,7 +27,7 @@ constexpr double kXLeft = 0.0;
 constexpr double kXRight = 1.0;
 constexpr double kYBottom = 0.0;
 constexpr double kYTop = 1.0;
-constexpr double kEndTime = 0.25;
+constexpr double kEndTime = 1.0;
 constexpr double kCfl = 0.10;
 const Eigen::Vector2d kVelocity(1.0, 1.0);
 const std::vector<int> kDegrees = {3};
@@ -43,7 +43,7 @@ double wrapPeriodic(double x, double left, double right) {
 }
 
 double initialCondition(double x, double y) {
-  return std::sin(2.0 * kPi * x) * std::cos(2.0 * kPi * y);
+  return std::sin(2.0 * kPi * x) * std::sin(2.0 * kPi * y);
 }
 
 double exactSolution(double x, double y, double timeValue) {
