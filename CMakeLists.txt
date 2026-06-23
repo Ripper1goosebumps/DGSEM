@@ -25,6 +25,7 @@ if (DGSEM_ENABLE_MPI)
 endif()
 
 set(DGSEM_UTILS_SOURCES
+  src/io/2d/mpi_output_2d.cpp
   src/utils/mpi_environment.cpp
   src/utils/mpi_logger.cpp
 )
@@ -190,6 +191,22 @@ add_dgsem_example(dgsem2d_euler_isentropic_vortex_surface_flux_comparison
   examples/2d/euler/compare_2d_euler_isentropic_vortex_surface_fluxes.cpp)
 add_dgsem_example(dgsem2d_euler_double_mach_reflection_example
   examples/2d/euler/main_2d_euler_double_mach_reflection.cpp)
+if (DGSEM_ENABLE_MPI)
+  add_dgsem_example(dgsem2d_euler_periodic_mpi_example
+    examples/2d/euler/main_2d_euler_periodic_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_double_mach_reflection_mpi_example
+    examples/2d/euler/main_2d_euler_double_mach_reflection_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_imported_hohq_cylinder_mpi_example
+    examples/2d/euler/main_2d_euler_imported_hohq_cylinder_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_periodic_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_periodic_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_couette_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_couette_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_poiseuille_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_poiseuille_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_flat_plate_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_flat_plate_mpi.cpp)
+endif()
 add_dgsem_example(dgsem2d_euler_imported_hohq_cylinder_example
   examples/2d/euler/main_2d_euler_imported_hohq_cylinder.cpp)
 add_dgsem_example(dgsem2d_navier_stokes_couette_flow_example

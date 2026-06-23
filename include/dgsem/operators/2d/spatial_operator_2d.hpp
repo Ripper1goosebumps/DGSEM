@@ -18,6 +18,8 @@
 
 namespace dgsem {
 
+class MPIInterfaceExchangeCache2D;
+
 class DGSpatialOperator2D {
  public:
   DGSpatialOperator2D(OrthonormalLegendre2D reference,
@@ -68,6 +70,12 @@ class DGSpatialOperator2D {
   Field2D computeHyperbolicRHSWithMPIInterfaceFaces(
       const Field2D& U, double time, const StaticLocalMesh2D& localMesh,
       MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeHyperbolicRHSWithMPIInterfaceFaces(
+      const Field2D& U, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+  Field2D computeHyperbolicRHSWithMPIInterfaceFaces(
+      const Field2D& U, double time, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
 
  private:
   enum class HyperbolicBoundaryAssembly2D {
@@ -85,6 +93,9 @@ class DGSpatialOperator2D {
                                                 int localNode) const;
   Field2D computeHyperbolicRHS(const Field2D& U, double time,
                                HyperbolicBoundaryAssembly2D boundaryAssembly) const;
+  Field2D computeHyperbolicRHSFromVolume(
+      const Field2D& U, double time,
+      HyperbolicBoundaryAssembly2D boundaryAssembly, Field2D rhs) const;
 
   OrthonormalLegendre2D reference_;
   std::shared_ptr<Mesh2D> mesh_;

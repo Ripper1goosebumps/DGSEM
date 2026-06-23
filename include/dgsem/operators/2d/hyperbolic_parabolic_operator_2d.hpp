@@ -7,13 +7,17 @@
 #include "dgsem/core/2d/field_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
+#include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/equation_2d.hpp"
 #include "dgsem/equations/2d/navier_stokes_2d.hpp"
 #include "dgsem/operators/2d/br1_parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/parabolic_gradient_2d.hpp"
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
+#include "dgsem/utils/mpi_compat.hpp"
 
 namespace dgsem {
+
+class MPIInterfaceExchangeCache2D;
 
 class DGHyperbolicParabolicOperator2D final {
  public:
@@ -61,17 +65,68 @@ class DGHyperbolicParabolicOperator2D final {
   double estimateParabolicDt(const Field2D& state, double cflParabolic) const;
   double estimateHyperbolicParabolicDt(const Field2D& state, double cfl,
                                        double cflParabolic) const;
+  double estimateGlobalHyperbolicParabolicDt(
+      const Field2D& state, double cfl, double cflParabolic,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
 
   Field2D computeHyperbolicRHS(const Field2D& state) const;
   Field2D computeHyperbolicRHS(const Field2D& state, double time) const;
+  Field2D computeHyperbolicRHSWithMPIInterfaceFaces(
+      const Field2D& state, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeHyperbolicRHSWithMPIInterfaceFaces(
+      const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeHyperbolicRHSWithMPIInterfaceFaces(
+      const Field2D& state, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+  Field2D computeHyperbolicRHSWithMPIInterfaceFaces(
+      const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
   Field2D computeParabolicRHS(const Field2D& state) const;
   Field2D computeParabolicRHS(const Field2D& state, double time) const;
+  Field2D computeParabolicRHSWithMPIInterfaceFaces(
+      const Field2D& state, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeParabolicRHSWithMPIInterfaceFaces(
+      const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeParabolicRHSWithMPIInterfaceFaces(
+      const Field2D& state, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+  Field2D computeParabolicRHSWithMPIInterfaceFaces(
+      const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
   Field2D computeRHS(const Field2D& state) const;
   Field2D computeRHS(const Field2D& state, double time) const;
+  Field2D computeRHSWithMPIInterfaceFaces(
+      const Field2D& state, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeRHSWithMPIInterfaceFaces(
+      const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeRHSWithMPIInterfaceFaces(
+      const Field2D& state, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+  Field2D computeRHSWithMPIInterfaceFaces(
+      const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
 
   Field2D computeGradientVariables(const Field2D& state) const;
   ParabolicGradient2D computeGradient(const Field2D& state) const;
   ParabolicGradient2D computeGradient(const Field2D& state, double time) const;
+  ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
+      const Field2D& state, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
+      const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
+      const Field2D& state, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+  ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
+      const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
 
  private:
   void validateCompatibility() const;

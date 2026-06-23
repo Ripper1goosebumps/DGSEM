@@ -8,11 +8,15 @@
 #include "dgsem/core/2d/field_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
+#include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/equation_2d.hpp"
 #include "dgsem/fluxes/2d/hyperbolic_numerical_flux_2d.hpp"
 #include "dgsem/indicators/2d/shock_indicator_2d.hpp"
+#include "dgsem/utils/mpi_compat.hpp"
 
 namespace dgsem {
+
+class MPIInterfaceExchangeCache2D;
 
 class VolumeFlux2D {
  public:
@@ -58,6 +62,16 @@ class VolumeIntegral2D {
                                    const Mesh2D& mesh,
                                    const HyperbolicEquation2D& equation,
                                    const Field2D& state) const = 0;
+  virtual Field2D computeVolumeRHSWithMPIInterfaceFaces(
+      const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+      const HyperbolicEquation2D& equation, const Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  virtual Field2D computeVolumeRHSWithMPIInterfaceFaces(
+      const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+      const HyperbolicEquation2D& equation, const Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
 };
 
 class StandardVolumeIntegral2D final : public VolumeIntegral2D {
@@ -109,6 +123,16 @@ class VolumeIntegralShockCapturingHG2D final : public VolumeIntegral2D {
                            const Mesh2D& mesh,
                            const HyperbolicEquation2D& equation,
                            const Field2D& state) const override;
+  Field2D computeVolumeRHSWithMPIInterfaceFaces(
+      const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+      const HyperbolicEquation2D& equation, const Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const override;
+  Field2D computeVolumeRHSWithMPIInterfaceFaces(
+      const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+      const HyperbolicEquation2D& equation, const Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
 
  private:
   HennemannGassnerShockIndicator2D indicator_;

@@ -7,9 +7,13 @@
 #include "dgsem/core/2d/field_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
+#include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/equation_2d.hpp"
+#include "dgsem/utils/mpi_compat.hpp"
 
 namespace dgsem {
+
+class MPIInterfaceExchangeCache2D;
 
 enum class HennemannGassnerVariable2D {
   kDensity,
@@ -38,6 +42,17 @@ class HennemannGassnerShockIndicator2D {
                                const HyperbolicEquation2D& equation,
                                const Field2D& state) const;
 
+  Eigen::VectorXd computeAlphaWithMPIInterfaceFaces(
+      const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+      const HyperbolicEquation2D& equation, const Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Eigen::VectorXd computeAlphaWithMPIInterfaceFaces(
+      const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+      const HyperbolicEquation2D& equation, const Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+
   HennemannGassnerIndicatorStats2D summarize(
       const Eigen::VectorXd& alpha) const;
 
@@ -49,8 +64,17 @@ class HennemannGassnerShockIndicator2D {
  private:
   double indicatorVariable(const HyperbolicEquation2D& equation,
                            const Eigen::VectorXd& state) const;
+  Eigen::VectorXd computeRawAlpha(const OrthonormalLegendre2D& reference,
+                                  const Mesh2D& mesh,
+                                  const HyperbolicEquation2D& equation,
+                                  const Field2D& state) const;
   Eigen::VectorXd applySmoothing(const Mesh2D& mesh,
                                  const Eigen::VectorXd& alpha) const;
+  Eigen::VectorXd applySmoothingWithMPIInterfaceFaces(
+      const OrthonormalLegendre2D& reference,
+      const Eigen::VectorXd& rawAlpha, Eigen::VectorXd smoothedAlpha,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
 
   double alphaMax_ = 0.5;
   double alphaMin_ = 0.001;

@@ -1,5 +1,6 @@
 #include "dgsem/time/2d/time_integrator_2d.hpp"
 
+#include "dgsem/core/2d/mpi_interface_exchange_2d.hpp"
 #include "dgsem/operators/2d/hyperbolic_parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
 #include "dgsem/core/2d/static_local_mesh_2d.hpp"
@@ -12,6 +13,24 @@ void NoOpHyperbolicStageHook2D::apply(const DGSpatialOperator2D& spatial,
                                       Field2D& state) const {
   (void)spatial;
   (void)state;
+}
+
+void HyperbolicStageHook2D::applyWithMPIInterfaceFaces(
+    const DGSpatialOperator2D& spatial, Field2D& state,
+    const StaticLocalMesh2D& localMesh, MPI_Comm communicator) const {
+  const MPIInterfaceExchangeCache2D exchangeCache(localMesh,
+                                                  spatial.reference(),
+                                                  communicator);
+  applyWithMPIInterfaceFaces(spatial, state, localMesh, exchangeCache);
+}
+
+void HyperbolicStageHook2D::applyWithMPIInterfaceFaces(
+    const DGSpatialOperator2D& spatial, Field2D& state,
+    const StaticLocalMesh2D& localMesh,
+    const MPIInterfaceExchangeCache2D& exchangeCache) const {
+  (void)localMesh;
+  (void)exchangeCache;
+  apply(spatial, state);
 }
 
 void HyperbolicTimeIntegrator2D::stepHyperbolic(const DGSpatialOperator2D& spatial,
@@ -75,23 +94,27 @@ void RK4Integrator2D::stepHyperbolicWithMPIInterfaceFaces(
         "RK4Integrator2D::stepHyperbolicWithMPIInterfaceFaces requires dt > 0.");
   }
 
+  const MPIInterfaceExchangeCache2D exchangeCache(localMesh,
+                                                  spatial.reference(),
+                                                  communicator);
   const Field2D k1 = spatial.computeHyperbolicRHSWithMPIInterfaceFaces(
-      state, time, localMesh, communicator);
+      state, time, localMesh, exchangeCache);
   Field2D u1 = state + 0.5 * dt * k1;
-  stageHook.apply(spatial, u1);
+  stageHook.applyWithMPIInterfaceFaces(spatial, u1, localMesh, exchangeCache);
   const Field2D k2 = spatial.computeHyperbolicRHSWithMPIInterfaceFaces(
-      u1, time + 0.5 * dt, localMesh, communicator);
+      u1, time + 0.5 * dt, localMesh, exchangeCache);
   Field2D u2 = state + 0.5 * dt * k2;
-  stageHook.apply(spatial, u2);
+  stageHook.applyWithMPIInterfaceFaces(spatial, u2, localMesh, exchangeCache);
   const Field2D k3 = spatial.computeHyperbolicRHSWithMPIInterfaceFaces(
-      u2, time + 0.5 * dt, localMesh, communicator);
+      u2, time + 0.5 * dt, localMesh, exchangeCache);
   Field2D u3 = state + dt * k3;
-  stageHook.apply(spatial, u3);
+  stageHook.applyWithMPIInterfaceFaces(spatial, u3, localMesh, exchangeCache);
   const Field2D k4 = spatial.computeHyperbolicRHSWithMPIInterfaceFaces(
-      u3, time + dt, localMesh, communicator);
+      u3, time + dt, localMesh, exchangeCache);
 
   state += (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
-  stageHook.apply(spatial, state);
+  stageHook.applyWithMPIInterfaceFaces(spatial, state, localMesh,
+                                       exchangeCache);
 }
 
 void SSPRK3Integrator2D::stepHyperbolic(const DGSpatialOperator2D& spatial,
@@ -126,22 +149,25 @@ void SSPRK3Integrator2D::stepHyperbolicWithMPIInterfaceFaces(
   }
 
   const Field2D u0 = state;
+  const MPIInterfaceExchangeCache2D exchangeCache(localMesh,
+                                                  spatial.reference(),
+                                                  communicator);
 
   Field2D u1 =
       u0 + dt * spatial.computeHyperbolicRHSWithMPIInterfaceFaces(
-                    u0, time, localMesh, communicator);
-  stageHook.apply(spatial, u1);
+                    u0, time, localMesh, exchangeCache);
+  stageHook.applyWithMPIInterfaceFaces(spatial, u1, localMesh, exchangeCache);
   Field2D u2 =
       0.75 * u0 +
       0.25 * (u1 + dt * spatial.computeHyperbolicRHSWithMPIInterfaceFaces(
-                           u1, time + dt, localMesh, communicator));
-  stageHook.apply(spatial, u2);
+                           u1, time + dt, localMesh, exchangeCache));
+  stageHook.applyWithMPIInterfaceFaces(spatial, u2, localMesh, exchangeCache);
   Field2D u3 =
       (1.0 / 3.0) * u0 +
       (2.0 / 3.0) *
           (u2 + dt * spatial.computeHyperbolicRHSWithMPIInterfaceFaces(
-                         u2, time + 0.5 * dt, localMesh, communicator));
-  stageHook.apply(spatial, u3);
+                         u2, time + 0.5 * dt, localMesh, exchangeCache));
+  stageHook.applyWithMPIInterfaceFaces(spatial, u3, localMesh, exchangeCache);
 
   state = std::move(u3);
 }
@@ -150,6 +176,14 @@ void HyperbolicParabolicTimeIntegrator2D::step(
     const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
     double dt) const {
   step(spatial, state, 0.0, dt);
+}
+
+void HyperbolicParabolicTimeIntegrator2D::stepWithMPIInterfaceFaces(
+    const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
+    double dt, const StaticLocalMesh2D& localMesh,
+    MPI_Comm communicator) const {
+  stepWithMPIInterfaceFaces(spatial, state, 0.0, dt, localMesh,
+                            communicator);
 }
 
 void RK4HyperbolicParabolicIntegrator2D::step(
@@ -170,6 +204,31 @@ void RK4HyperbolicParabolicIntegrator2D::step(
   state += (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
 }
 
+void RK4HyperbolicParabolicIntegrator2D::stepWithMPIInterfaceFaces(
+    const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
+    double time, double dt, const StaticLocalMesh2D& localMesh,
+    MPI_Comm communicator) const {
+  if (dt <= 0.0) {
+    throw std::invalid_argument(
+        "RK4HyperbolicParabolicIntegrator2D::stepWithMPIInterfaceFaces requires dt > 0.");
+  }
+
+  const MPIInterfaceExchangeCache2D exchangeCache(localMesh,
+                                                  spatial.reference(),
+                                                  communicator);
+  const Field2D k1 =
+      spatial.computeRHSWithMPIInterfaceFaces(state, time, localMesh,
+                                              exchangeCache);
+  const Field2D k2 = spatial.computeRHSWithMPIInterfaceFaces(
+      state + 0.5 * dt * k1, time + 0.5 * dt, localMesh, exchangeCache);
+  const Field2D k3 = spatial.computeRHSWithMPIInterfaceFaces(
+      state + 0.5 * dt * k2, time + 0.5 * dt, localMesh, exchangeCache);
+  const Field2D k4 = spatial.computeRHSWithMPIInterfaceFaces(
+      state + dt * k3, time + dt, localMesh, exchangeCache);
+
+  state += (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+}
+
 void SSPRK3HyperbolicParabolicIntegrator2D::step(
     const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
     double time, double dt) const {
@@ -185,6 +244,33 @@ void SSPRK3HyperbolicParabolicIntegrator2D::step(
   state = (1.0 / 3.0) * u0 +
           (2.0 / 3.0) *
               (u2 + dt * spatial.computeRHS(u2, time + 0.5 * dt));
+}
+
+void SSPRK3HyperbolicParabolicIntegrator2D::stepWithMPIInterfaceFaces(
+    const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
+    double time, double dt, const StaticLocalMesh2D& localMesh,
+    MPI_Comm communicator) const {
+  if (dt <= 0.0) {
+    throw std::invalid_argument(
+        "SSPRK3HyperbolicParabolicIntegrator2D::stepWithMPIInterfaceFaces requires dt > 0.");
+  }
+
+  const Field2D u0 = state;
+  const MPIInterfaceExchangeCache2D exchangeCache(localMesh,
+                                                  spatial.reference(),
+                                                  communicator);
+  const Field2D u1 =
+      u0 + dt * spatial.computeRHSWithMPIInterfaceFaces(
+                    u0, time, localMesh, exchangeCache);
+  const Field2D u2 =
+      0.75 * u0 +
+      0.25 * (u1 + dt * spatial.computeRHSWithMPIInterfaceFaces(
+                           u1, time + dt, localMesh, exchangeCache));
+  state =
+      (1.0 / 3.0) * u0 +
+      (2.0 / 3.0) *
+          (u2 + dt * spatial.computeRHSWithMPIInterfaceFaces(
+                         u2, time + 0.5 * dt, localMesh, exchangeCache));
 }
 
 }  // namespace dgsem

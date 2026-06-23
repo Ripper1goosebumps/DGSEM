@@ -1,6 +1,8 @@
 #include "dgsem/limiters/2d/hyperbolic_limiters_2d.hpp"
 
+#include "dgsem/core/2d/mpi_interface_exchange_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
+#include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/euler_2d.hpp"
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
 
@@ -17,6 +19,9 @@ namespace dgsem {
 namespace {
 
 constexpr double kLimiterTolerance = 1.0e-12;
+
+using NeighborAveragesByVariable2D =
+    std::vector<std::vector<std::vector<double>>>;
 
 double cellMeasure(const Eigen::VectorXd& quadratureWeights,
                    const Eigen::VectorXd& jacobians) {
@@ -92,18 +97,96 @@ double findPressureTheta(const EulerEquation2D& equation,
   return low;
 }
 
-std::vector<std::vector<int>> buildInterfaceNeighborLists(
-    const DGSpatialOperator2D& spatial, int numElements) {
-  std::vector<std::vector<int>> neighbors(numElements);
+std::vector<Eigen::VectorXd> computeCellAverages(
+    const DGSpatialOperator2D& spatial, const Field2D& state) {
+  const int numElements = state.numElements();
+  const int numVariables = state.numVars();
+  const Eigen::VectorXd& quadratureWeights = spatial.reference().weights();
+
+  std::vector<Eigen::VectorXd> cellAverages;
+  cellAverages.reserve(numVariables);
+  for (int variable = 0; variable < numVariables; ++variable) {
+    Eigen::VectorXd averages(numElements);
+    for (int element = 0; element < numElements; ++element) {
+      averages(element) = cellAverage(
+          quadratureWeights, spatial.mesh().jacobians().col(element),
+          state.var(variable).col(element));
+    }
+    cellAverages.push_back(std::move(averages));
+  }
+  return cellAverages;
+}
+
+Field2D makeCellAverageField(
+    const std::vector<Eigen::VectorXd>& cellAverages, int numNodesPerElement,
+    int numElements) {
+  const int numVariables = static_cast<int>(cellAverages.size());
+  Field2D averageField(numVariables, numNodesPerElement, numElements);
+  for (int variable = 0; variable < numVariables; ++variable) {
+    if (cellAverages[variable].size() != numElements) {
+      throw std::invalid_argument(
+          "TVBMinmodLimiter2D cell average shape mismatch.");
+    }
+    for (int element = 0; element < numElements; ++element) {
+      averageField.var(variable).col(element).setConstant(
+          cellAverages[variable](element));
+    }
+  }
+  return averageField;
+}
+
+NeighborAveragesByVariable2D buildNeighborAverages(
+    const DGSpatialOperator2D& spatial,
+    const std::vector<Eigen::VectorXd>& cellAverages,
+    const StaticLocalMesh2D* localMesh,
+    const std::vector<Eigen::MatrixXd>* ghostAverageStates) {
+  const int numVariables = static_cast<int>(cellAverages.size());
+  const int numElements = numVariables == 0 ? 0 : cellAverages.front().size();
+
+  NeighborAveragesByVariable2D neighborAverages(
+      numVariables, std::vector<std::vector<double>>(numElements));
   for (const InterfaceCache2D& interface : spatial.meshCache().interfaces) {
-    if (interface.primaryElement < 0 || interface.primaryElement >= numElements ||
-        interface.secondaryElement < 0 || interface.secondaryElement >= numElements) {
+    if (interface.primaryElement < 0 ||
+        interface.primaryElement >= numElements ||
+        interface.secondaryElement < 0 ||
+        interface.secondaryElement >= numElements) {
       throw std::runtime_error("TVBMinmodLimiter2D: interface element out of range.");
     }
-    neighbors[interface.primaryElement].push_back(interface.secondaryElement);
-    neighbors[interface.secondaryElement].push_back(interface.primaryElement);
+    for (int variable = 0; variable < numVariables; ++variable) {
+      neighborAverages[variable][interface.primaryElement].push_back(
+          cellAverages[variable](interface.secondaryElement));
+      neighborAverages[variable][interface.secondaryElement].push_back(
+          cellAverages[variable](interface.primaryElement));
+    }
   }
-  return neighbors;
+
+  if (localMesh == nullptr || ghostAverageStates == nullptr) {
+    return neighborAverages;
+  }
+  if (ghostAverageStates->size() != localMesh->mpiInterfaceFaces().size()) {
+    throw std::invalid_argument(
+        "TVBMinmodLimiter2D MPI ghost average count mismatch.");
+  }
+
+  for (int interfaceIndex = 0;
+       interfaceIndex < static_cast<int>(localMesh->mpiInterfaceFaces().size());
+       ++interfaceIndex) {
+    const StaticMeshMPIInterfaceFace2D& interfaceFace =
+        localMesh->mpiInterfaceFaces()[interfaceIndex];
+    const Eigen::MatrixXd& ghostAverages = (*ghostAverageStates)[interfaceIndex];
+    if (interfaceFace.localElement < 0 ||
+        interfaceFace.localElement >= numElements ||
+        ghostAverages.rows() == 0 || ghostAverages.cols() != numVariables) {
+      throw std::invalid_argument(
+          "TVBMinmodLimiter2D MPI ghost average shape mismatch.");
+    }
+    for (int variable = 0; variable < numVariables; ++variable) {
+      neighborAverages[variable][interfaceFace.localElement].push_back(
+          ghostAverages(0, variable));
+    }
+  }
+
+  return neighborAverages;
 }
 
 Eigen::Vector2d cellCenter(const DGSpatialOperator2D& spatial, int element,
@@ -177,6 +260,66 @@ double limiterTheta(const Eigen::VectorXd& deviations, double lowerDeviation,
   return std::clamp(theta, 0.0, 1.0);
 }
 
+void applyTVBMinmod(
+    const DGSpatialOperator2D& spatial, Field2D& state, double tvbConstant,
+    const std::vector<Eigen::VectorXd>& cellAverages,
+    const NeighborAveragesByVariable2D& neighborAverages) {
+  const int numElements = state.numElements();
+  const int numVariables = state.numVars();
+  const Eigen::VectorXd& quadratureWeights = spatial.reference().weights();
+
+  if (static_cast<int>(cellAverages.size()) != numVariables ||
+      static_cast<int>(neighborAverages.size()) != numVariables) {
+    throw std::invalid_argument(
+        "TVBMinmodLimiter2D limiter data variable count mismatch.");
+  }
+
+  for (int element = 0; element < numElements; ++element) {
+    const Eigen::VectorXd weightedMeasure =
+        quadratureWeights.array() * spatial.mesh().jacobians().col(element).array();
+    const Eigen::Vector2d center = cellCenter(spatial, element, weightedMeasure);
+    const double lengthScale = limiterLengthScale(weightedMeasure);
+    const double threshold = tvbConstant * lengthScale * lengthScale;
+
+    const Eigen::VectorXd centeredX =
+        spatial.physicalNodesX().col(element).array() - center(0);
+    const Eigen::VectorXd centeredY =
+        spatial.physicalNodesY().col(element).array() - center(1);
+
+    for (int variable = 0; variable < numVariables; ++variable) {
+      if (cellAverages[variable].size() != numElements ||
+          static_cast<int>(neighborAverages[variable].size()) != numElements) {
+        throw std::invalid_argument(
+            "TVBMinmodLimiter2D limiter data element count mismatch.");
+      }
+
+      const double average = cellAverages[variable](element);
+      double minNeighborAverage = average;
+      double maxNeighborAverage = average;
+      for (const double neighborAverage : neighborAverages[variable][element]) {
+        minNeighborAverage = std::min(minNeighborAverage, neighborAverage);
+        maxNeighborAverage = std::max(maxNeighborAverage, neighborAverage);
+      }
+
+      const Eigen::Vector2d rawSlopes = fitLinearSlopes(
+          spatial, state, variable, element, average, center, weightedMeasure);
+      const Eigen::VectorXd rawDeviations =
+          rawSlopes(0) * centeredX + rawSlopes(1) * centeredY;
+      const double theta =
+          limiterTheta(rawDeviations, minNeighborAverage - average,
+                       maxNeighborAverage - average, threshold);
+
+      if (theta > 1.0 - kLimiterTolerance) {
+        continue;
+      }
+
+      state.var(variable).col(element) =
+          average * Eigen::VectorXd::Ones(state.numNodesPerElement()) +
+          theta * rawDeviations;
+    }
+  }
+}
+
 }  // namespace
 
 SequentialHyperbolicStageHook2D::SequentialHyperbolicStageHook2D(
@@ -194,6 +337,23 @@ void SequentialHyperbolicStageHook2D::apply(const DGSpatialOperator2D& spatial,
                                             Field2D& state) const {
   for (const auto& hook : hooks_) {
     hook->apply(spatial, state);
+  }
+}
+
+void SequentialHyperbolicStageHook2D::applyWithMPIInterfaceFaces(
+    const DGSpatialOperator2D& spatial, Field2D& state,
+    const StaticLocalMesh2D& localMesh, MPI_Comm communicator) const {
+  const MPIInterfaceExchangeCache2D exchangeCache(
+      localMesh, spatial.reference(), communicator);
+  applyWithMPIInterfaceFaces(spatial, state, localMesh, exchangeCache);
+}
+
+void SequentialHyperbolicStageHook2D::applyWithMPIInterfaceFaces(
+    const DGSpatialOperator2D& spatial, Field2D& state,
+    const StaticLocalMesh2D& localMesh,
+    const MPIInterfaceExchangeCache2D& exchangeCache) const {
+  for (const auto& hook : hooks_) {
+    hook->applyWithMPIInterfaceFaces(spatial, state, localMesh, exchangeCache);
   }
 }
 
@@ -220,62 +380,43 @@ void TVBMinmodLimiter2D::apply(const DGSpatialOperator2D& spatial,
   }
 
   const int numElements = state.numElements();
-  const int numVariables = state.numVars();
-  const Eigen::VectorXd& quadratureWeights = spatial.reference().weights();
-  const std::vector<std::vector<int>> neighborElements =
-      buildInterfaceNeighborLists(spatial, numElements);
+  const std::vector<Eigen::VectorXd> cellAverages =
+      computeCellAverages(spatial, state);
+  const NeighborAveragesByVariable2D neighborAverages =
+      buildNeighborAverages(spatial, cellAverages, nullptr, nullptr);
+  applyTVBMinmod(spatial, state, tvbConstant_, cellAverages, neighborAverages);
+}
 
-  std::vector<Eigen::VectorXd> cellAverages;
-  cellAverages.reserve(numVariables);
-  for (int variable = 0; variable < numVariables; ++variable) {
-    Eigen::VectorXd averages(numElements);
-    for (int element = 0; element < numElements; ++element) {
-      averages(element) = cellAverage(quadratureWeights, spatial.mesh().jacobians().col(element),
-                                      state.var(variable).col(element));
-    }
-    cellAverages.push_back(std::move(averages));
+void TVBMinmodLimiter2D::applyWithMPIInterfaceFaces(
+    const DGSpatialOperator2D& spatial, Field2D& state,
+    const StaticLocalMesh2D& localMesh, MPI_Comm communicator) const {
+  const MPIInterfaceExchangeCache2D exchangeCache(
+      localMesh, spatial.reference(), communicator);
+  applyWithMPIInterfaceFaces(spatial, state, localMesh, exchangeCache);
+}
+
+void TVBMinmodLimiter2D::applyWithMPIInterfaceFaces(
+    const DGSpatialOperator2D& spatial, Field2D& state,
+    const StaticLocalMesh2D& localMesh,
+    const MPIInterfaceExchangeCache2D& exchangeCache) const {
+  if (state.numNodesPerElement() <= 1) {
+    return;
+  }
+  if (localMesh.numLocalElements() != state.numElements()) {
+    throw std::invalid_argument(
+        "TVBMinmodLimiter2D MPI local mesh element count mismatch.");
   }
 
-  for (int element = 0; element < numElements; ++element) {
-    const Eigen::VectorXd weightedMeasure =
-        quadratureWeights.array() * spatial.mesh().jacobians().col(element).array();
-    const Eigen::Vector2d center = cellCenter(spatial, element, weightedMeasure);
-    const double lengthScale = limiterLengthScale(weightedMeasure);
-    const double threshold = tvbConstant_ * lengthScale * lengthScale;
-
-    const Eigen::VectorXd centeredX =
-        spatial.physicalNodesX().col(element).array() - center(0);
-    const Eigen::VectorXd centeredY =
-        spatial.physicalNodesY().col(element).array() - center(1);
-
-    for (int variable = 0; variable < numVariables; ++variable) {
-      const double average = cellAverages[variable](element);
-      double minNeighborAverage = average;
-      double maxNeighborAverage = average;
-      for (const int neighbor : neighborElements[element]) {
-        minNeighborAverage =
-            std::min(minNeighborAverage, cellAverages[variable](neighbor));
-        maxNeighborAverage =
-            std::max(maxNeighborAverage, cellAverages[variable](neighbor));
-      }
-
-      const Eigen::Vector2d rawSlopes = fitLinearSlopes(
-          spatial, state, variable, element, average, center, weightedMeasure);
-      const Eigen::VectorXd rawDeviations =
-          rawSlopes(0) * centeredX + rawSlopes(1) * centeredY;
-      const double theta =
-          limiterTheta(rawDeviations, minNeighborAverage - average,
-                       maxNeighborAverage - average, threshold);
-
-      if (theta > 1.0 - kLimiterTolerance) {
-        continue;
-      }
-
-      state.var(variable).col(element) =
-          average * Eigen::VectorXd::Ones(state.numNodesPerElement()) +
-          theta * rawDeviations;
-    }
-  }
+  const std::vector<Eigen::VectorXd> cellAverages =
+      computeCellAverages(spatial, state);
+  const Field2D averageField = makeCellAverageField(
+      cellAverages, state.numNodesPerElement(), state.numElements());
+  const std::vector<Eigen::MatrixXd> ghostAverageStates =
+      exchangeMPIInterfaceFaceField2D(averageField, exchangeCache);
+  const NeighborAveragesByVariable2D neighborAverages =
+      buildNeighborAverages(spatial, cellAverages, &localMesh,
+                            &ghostAverageStates);
+  applyTVBMinmod(spatial, state, tvbConstant_, cellAverages, neighborAverages);
 }
 
 EulerPositivityPreservingHook2D::EulerPositivityPreservingHook2D(

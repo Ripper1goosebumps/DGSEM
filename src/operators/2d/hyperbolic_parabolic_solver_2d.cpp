@@ -41,6 +41,13 @@ void DGHyperbolicParabolicSolver2D::advanceOneStep(Field2D& state,
   hyperbolicParabolicIntegrator().step(spatial_, state, time, dt);
 }
 
+void DGHyperbolicParabolicSolver2D::advanceOneStepWithMPIInterfaceFaces(
+    Field2D& state, double time, double dt,
+    const StaticLocalMesh2D& localMesh, MPI_Comm communicator) const {
+  hyperbolicParabolicIntegrator().stepWithMPIInterfaceFaces(
+      spatial_, state, time, dt, localMesh, communicator);
+}
+
 double DGHyperbolicParabolicSolver2D::estimateHyperbolicDt(
     const Field2D& state, double cfl) const {
   return spatial_.estimateHyperbolicDt(state, cfl);
@@ -56,6 +63,13 @@ double DGHyperbolicParabolicSolver2D::estimateHyperbolicParabolicDt(
   return spatial_.estimateHyperbolicParabolicDt(state, cfl, cflParabolic);
 }
 
+double DGHyperbolicParabolicSolver2D::estimateGlobalHyperbolicParabolicDt(
+    const Field2D& state, double cfl, double cflParabolic,
+    MPI_Comm communicator) const {
+  return spatial_.estimateGlobalHyperbolicParabolicDt(
+      state, cfl, cflParabolic, communicator);
+}
+
 Field2D DGHyperbolicParabolicSolver2D::computeRHS(
     const Field2D& state) const {
   return computeRHS(state, 0.0);
@@ -64,6 +78,20 @@ Field2D DGHyperbolicParabolicSolver2D::computeRHS(
 Field2D DGHyperbolicParabolicSolver2D::computeRHS(
     const Field2D& state, double time) const {
   return spatial_.computeRHS(state, time);
+}
+
+Field2D DGHyperbolicParabolicSolver2D::computeRHSWithMPIInterfaceFaces(
+    const Field2D& state, const StaticLocalMesh2D& localMesh,
+    MPI_Comm communicator) const {
+  return computeRHSWithMPIInterfaceFaces(state, 0.0, localMesh,
+                                         communicator);
+}
+
+Field2D DGHyperbolicParabolicSolver2D::computeRHSWithMPIInterfaceFaces(
+    const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
+    MPI_Comm communicator) const {
+  return spatial_.computeRHSWithMPIInterfaceFaces(state, time, localMesh,
+                                                  communicator);
 }
 
 Field2D DGHyperbolicParabolicSolver2D::computeHyperbolicRHS(
@@ -127,6 +155,59 @@ Field2D DGHyperbolicParabolicSolver2D::solveWithCfl(
         estimateHyperbolicParabolicDt(state, cfl, cflParabolic);
     const double localDt = std::min(dtEstimate, tEnd - t);
     advanceOneStep(state, t, localDt);
+    t += localDt;
+  }
+
+  return state;
+}
+
+Field2D DGHyperbolicParabolicSolver2D::solveWithMPIInterfaceFaces(
+    const Field2D& initialState, double t0, double tEnd, double dt,
+    const StaticLocalMesh2D& localMesh, MPI_Comm communicator) const {
+  if (dt <= 0.0) {
+    throw std::invalid_argument(
+        "DGHyperbolicParabolicSolver2D::solveWithMPIInterfaceFaces requires dt > 0.");
+  }
+  if (tEnd < t0) {
+    throw std::invalid_argument(
+        "DGHyperbolicParabolicSolver2D::solveWithMPIInterfaceFaces requires tEnd >= t0.");
+  }
+
+  Field2D state = initialState;
+  double t = t0;
+  while (t < tEnd) {
+    const double localDt = std::min(dt, tEnd - t);
+    advanceOneStepWithMPIInterfaceFaces(state, t, localDt, localMesh,
+                                        communicator);
+    t += localDt;
+  }
+
+  return state;
+}
+
+Field2D
+DGHyperbolicParabolicSolver2D::solveWithGlobalCflAndMPIInterfaceFaces(
+    const Field2D& initialState, double t0, double tEnd, double cfl,
+    double cflParabolic, const StaticLocalMesh2D& localMesh,
+    MPI_Comm communicator) const {
+  if (cfl <= 0.0 || cflParabolic <= 0.0) {
+    throw std::invalid_argument(
+        "DGHyperbolicParabolicSolver2D::solveWithGlobalCflAndMPIInterfaceFaces requires positive CFLs.");
+  }
+  if (tEnd < t0) {
+    throw std::invalid_argument(
+        "DGHyperbolicParabolicSolver2D::solveWithGlobalCflAndMPIInterfaceFaces requires tEnd >= t0.");
+  }
+
+  Field2D state = initialState;
+  double t = t0;
+  while (t < tEnd) {
+    const double dtEstimate =
+        estimateGlobalHyperbolicParabolicDt(state, cfl, cflParabolic,
+                                            communicator);
+    const double localDt = std::min(dtEstimate, tEnd - t);
+    advanceOneStepWithMPIInterfaceFaces(state, t, localDt, localMesh,
+                                        communicator);
     t += localDt;
   }
 

@@ -7,10 +7,14 @@
 #include "dgsem/core/2d/mesh_cache_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
+#include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/navier_stokes_2d.hpp"
 #include "dgsem/operators/2d/parabolic_gradient_2d.hpp"
+#include "dgsem/utils/mpi_compat.hpp"
 
 namespace dgsem {
+
+class MPIInterfaceExchangeCache2D;
 
 class BR1ParabolicOperator2D final {
  public:
@@ -46,9 +50,37 @@ class BR1ParabolicOperator2D final {
   ParabolicGradient2D computeGradient(const Field2D& conservativeState) const;
   ParabolicGradient2D computeGradient(const Field2D& conservativeState,
                                       double time) const;
+  ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
+      const Field2D& conservativeState, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
+      const Field2D& conservativeState, double time,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
+      const Field2D& conservativeState, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+  ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
+      const Field2D& conservativeState, double time,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
   Field2D computeParabolicRHS(const Field2D& conservativeState) const;
   Field2D computeParabolicRHS(const Field2D& conservativeState,
                               double time) const;
+  Field2D computeParabolicRHSWithMPIInterfaceFaces(
+      const Field2D& conservativeState, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeParabolicRHSWithMPIInterfaceFaces(
+      const Field2D& conservativeState, double time,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const;
+  Field2D computeParabolicRHSWithMPIInterfaceFaces(
+      const Field2D& conservativeState, const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+  Field2D computeParabolicRHSWithMPIInterfaceFaces(
+      const Field2D& conservativeState, double time,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
 
  private:
   void validateConservativeField(const Field2D& conservativeState) const;
@@ -58,6 +90,10 @@ class BR1ParabolicOperator2D final {
 
   ParabolicGradient2D computeGradientFromVariables(
       const Field2D& gradientVariables, double time) const;
+  ParabolicGradient2D computeGradientFromVariablesWithMPIInterfaceFaces(
+      const Field2D& gradientVariables, double time,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
 
   OrthonormalLegendre2D reference_;
   std::shared_ptr<Mesh2D> mesh_;

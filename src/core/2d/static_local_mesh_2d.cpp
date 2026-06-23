@@ -1,8 +1,10 @@
 #include "dgsem/core/2d/static_local_mesh_2d.hpp"
 
+#include "dgsem/core/2d/quad/curvilinear_quad_mesh_2d.hpp"
 #include "dgsem/core/2d/quad/quad_topology_builder_2d.hpp"
 
 #include <algorithm>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -306,11 +308,128 @@ void addPeriodicMPIInterfaceIfNeeded(
   mpiFaces.push_back(interfaceFace);
 }
 
+CurvilinearQuadMeshData2D extractLocalCurvilinearData(
+    const CurvilinearQuadMesh2D& globalMesh,
+    const StaticLocalMesh2D& topologyLocalMesh) {
+  CurvilinearQuadMeshData2D localData;
+  localData.geometryDegree = globalMesh.data().geometryDegree;
+  localData.topology = topologyLocalMesh.mesh().topology();
+
+  const MeshTopology2D& localTopology = localData.topology;
+  localData.cornerPoints.reserve(localTopology.numGlobalNodes);
+  for (int node = 0; node < localTopology.numGlobalNodes; ++node) {
+    localData.cornerPoints.push_back(
+        {localTopology.nodeX(node), localTopology.nodeY(node)});
+  }
+
+  localData.elements.reserve(localTopology.numElements);
+  for (int element = 0; element < localTopology.numElements; ++element) {
+    QuadElementNodes2D elementNodes{};
+    for (int localNode = 0; localNode < 4; ++localNode) {
+      elementNodes[localNode] =
+          localTopology.elementToNode(localNode, element);
+    }
+    localData.elements.push_back(elementNodes);
+  }
+
+  for (int face = 0; face < localTopology.numFaces; ++face) {
+    const int firstElement = localTopology.faceToElement(0, face);
+    const int secondElement = localTopology.faceToElement(1, face);
+    if (firstElement >= 0 && secondElement >= 0) {
+      continue;
+    }
+    if (firstElement < 0 && secondElement < 0) {
+      throw std::invalid_argument(
+          "Static local curvilinear mesh found an unowned face.");
+    }
+    localData.boundaryEdges.push_back(
+        {localTopology.faceToNode(0, face),
+         localTopology.faceToNode(1, face),
+         localTopology.faceBoundaryNames.at(face)});
+  }
+
+  for (const CurvedQuadFace2D& globalCurve :
+       globalMesh.data().curvedFaces) {
+    if (!topologyLocalMesh.partition().ownsGlobalElement(
+            globalCurve.element)) {
+      continue;
+    }
+    CurvedQuadFace2D localCurve = globalCurve;
+    localCurve.element =
+        topologyLocalMesh.localElement(globalCurve.element);
+    localData.curvedFaces.push_back(std::move(localCurve));
+  }
+
+  return localData;
+}
+
+void validateGeometryColumn(const Eigen::MatrixXd& localValues,
+                            const Eigen::MatrixXd& globalValues,
+                            int localElement, int globalElement,
+                            const char* quantity) {
+  if (localValues.rows() != globalValues.rows()) {
+    throw std::invalid_argument(
+        "Static local curvilinear geometry row count mismatch.");
+  }
+  const double scale = std::max(
+      1.0, globalValues.col(globalElement).cwiseAbs().maxCoeff());
+  const double error =
+      (localValues.col(localElement) - globalValues.col(globalElement))
+          .cwiseAbs()
+          .maxCoeff();
+  if (error > 1.0e-12 * scale) {
+    std::ostringstream message;
+    message << "Static local curvilinear " << quantity
+            << " differs from global geometry (local element="
+            << localElement << ", global element=" << globalElement
+            << ", error=" << error << ").";
+    throw std::invalid_argument(message.str());
+  }
+}
+
+void validateLocalCurvilinearGeometry(
+    const CurvilinearQuadMesh2D& globalMesh,
+    const CurvilinearQuadMesh2D& localMesh,
+    const StaticLocalMesh2D& topologyLocalMesh) {
+  for (int localElement = 0;
+       localElement < topologyLocalMesh.numLocalElements(); ++localElement) {
+    const int globalElement =
+        topologyLocalMesh.globalElement(localElement);
+    validateGeometryColumn(localMesh.x(), globalMesh.x(), localElement,
+                           globalElement, "x");
+    validateGeometryColumn(localMesh.y(), globalMesh.y(), localElement,
+                           globalElement, "y");
+    validateGeometryColumn(localMesh.xr(), globalMesh.xr(), localElement,
+                           globalElement, "xr");
+    validateGeometryColumn(localMesh.xs(), globalMesh.xs(), localElement,
+                           globalElement, "xs");
+    validateGeometryColumn(localMesh.yr(), globalMesh.yr(), localElement,
+                           globalElement, "yr");
+    validateGeometryColumn(localMesh.ys(), globalMesh.ys(), localElement,
+                           globalElement, "ys");
+    validateGeometryColumn(localMesh.jacobians(), globalMesh.jacobians(),
+                           localElement, globalElement, "Jacobian");
+    validateGeometryColumn(localMesh.faceNodeX(), globalMesh.faceNodeX(),
+                           localElement, globalElement, "face x");
+    validateGeometryColumn(localMesh.faceNodeY(), globalMesh.faceNodeY(),
+                           localElement, globalElement, "face y");
+    validateGeometryColumn(localMesh.faceNormalsX(),
+                           globalMesh.faceNormalsX(), localElement,
+                           globalElement, "face normal x");
+    validateGeometryColumn(localMesh.faceNormalsY(),
+                           globalMesh.faceNormalsY(), localElement,
+                           globalElement, "face normal y");
+    validateGeometryColumn(localMesh.faceJacobians(),
+                           globalMesh.faceJacobians(), localElement,
+                           globalElement, "face Jacobian");
+  }
+}
+
 }  // namespace
 
 StaticLocalMesh2D::StaticLocalMesh2D(
     StaticElementPartition2D partition,
-    std::unique_ptr<UnstructuredQuadMesh2D> mesh,
+    std::shared_ptr<Mesh2D> mesh,
     std::vector<int> localToGlobalElement,
     std::vector<int> localToGlobalNode,
     std::vector<int> localToGlobalFace,
@@ -322,7 +441,7 @@ StaticLocalMesh2D::StaticLocalMesh2D(
       localToGlobalFace_(std::move(localToGlobalFace)),
       mpiInterfaceFaces_(std::move(mpiInterfaceFaces)) {}
 
-const UnstructuredQuadMesh2D& StaticLocalMesh2D::mesh() const {
+const Mesh2D& StaticLocalMesh2D::mesh() const {
   if (!mesh_) {
     throw std::logic_error("StaticLocalMesh2D has no local mesh.");
   }
@@ -354,8 +473,8 @@ int StaticLocalMesh2D::globalFace(int localFace) const {
   return localToGlobalFace_[localFace];
 }
 
-StaticLocalMesh2D buildStaticLocalCartesianMesh2D(
-    const CartesianQuadMesh2D& globalMesh,
+StaticLocalMesh2D buildStaticLocalMesh2D(
+    const Mesh2D& globalMesh,
     const StaticElementPartition2D& partition,
     const OrthonormalLegendre2D& reference) {
   if (globalMesh.numElements() != partition.numGlobalElements()) {
@@ -464,7 +583,7 @@ StaticLocalMesh2D buildStaticLocalCartesianMesh2D(
   std::vector<int> localToGlobalFace =
       invertLocalFaceMap(localTopology, globalFaceToLocalFace);
   auto localMesh =
-      std::make_unique<UnstructuredQuadMesh2D>(std::move(localTopology),
+      std::make_shared<UnstructuredQuadMesh2D>(std::move(localTopology),
                                               reference);
 
   return StaticLocalMesh2D(partition, std::move(localMesh),
@@ -472,6 +591,39 @@ StaticLocalMesh2D buildStaticLocalCartesianMesh2D(
                            std::move(localToGlobalNode),
                            std::move(localToGlobalFace),
                            std::move(mpiInterfaceFaces));
+}
+
+StaticLocalMesh2D buildStaticLocalCartesianMesh2D(
+    const CartesianQuadMesh2D& globalMesh,
+    const StaticElementPartition2D& partition,
+    const OrthonormalLegendre2D& reference) {
+  return buildStaticLocalMesh2D(globalMesh, partition, reference);
+}
+
+StaticLocalMesh2D buildStaticLocalCurvilinearQuadMesh2D(
+    const CurvilinearQuadMesh2D& globalMesh,
+    const StaticElementPartition2D& partition,
+    const OrthonormalLegendre2D& reference) {
+  const StaticLocalMesh2D topologyLocalMesh =
+      buildStaticLocalMesh2D(globalMesh, partition, reference);
+  if (!topologyLocalMesh.hasMesh()) {
+    return topologyLocalMesh;
+  }
+
+  CurvilinearQuadMeshData2D localData =
+      extractLocalCurvilinearData(globalMesh, topologyLocalMesh);
+  MeshTopology2D localTopology = localData.topology;
+  auto localCurvilinearMesh = std::make_shared<CurvilinearQuadMesh2D>(
+      std::move(localData), std::move(localTopology), reference);
+  validateLocalCurvilinearGeometry(globalMesh, *localCurvilinearMesh,
+                                   topologyLocalMesh);
+
+  return StaticLocalMesh2D(
+      partition, std::move(localCurvilinearMesh),
+      topologyLocalMesh.localToGlobalElement(),
+      topologyLocalMesh.localToGlobalNode(),
+      topologyLocalMesh.localToGlobalFace(),
+      topologyLocalMesh.mpiInterfaceFaces());
 }
 
 Field2D extractLocalField2D(const Field2D& globalField,

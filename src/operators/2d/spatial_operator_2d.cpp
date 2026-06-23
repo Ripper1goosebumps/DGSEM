@@ -261,16 +261,34 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHSWithMPIInterfaceFaces(
 Field2D DGSpatialOperator2D::computeHyperbolicRHSWithMPIInterfaceFaces(
     const Field2D& U, double time, const StaticLocalMesh2D& localMesh,
     MPI_Comm communicator) const {
+  const MPIInterfaceExchangeCache2D exchangeCache(localMesh, reference_,
+                                                  communicator);
+  return computeHyperbolicRHSWithMPIInterfaceFaces(
+      U, time, localMesh, exchangeCache);
+}
+
+Field2D DGSpatialOperator2D::computeHyperbolicRHSWithMPIInterfaceFaces(
+    const Field2D& U, const StaticLocalMesh2D& localMesh,
+    const MPIInterfaceExchangeCache2D& exchangeCache) const {
+  return computeHyperbolicRHSWithMPIInterfaceFaces(U, 0.0, localMesh,
+                                                   exchangeCache);
+}
+
+Field2D DGSpatialOperator2D::computeHyperbolicRHSWithMPIInterfaceFaces(
+    const Field2D& U, double time, const StaticLocalMesh2D& localMesh,
+    const MPIInterfaceExchangeCache2D& exchangeCache) const {
   validateField(U);
   if (localMesh.numLocalElements() != numElements()) {
     throw std::invalid_argument(
         "DGSpatialOperator2D MPI RHS local mesh element count mismatch.");
   }
 
-  Field2D rhs = computeHyperbolicRHS(
-      U, time, HyperbolicBoundaryAssembly2D::kPhysicalOnly);
+  Field2D rhs = volumeIntegral().computeVolumeRHSWithMPIInterfaceFaces(
+      reference_, *mesh_, equation(), U, localMesh, exchangeCache);
+  rhs = computeHyperbolicRHSFromVolume(
+      U, time, HyperbolicBoundaryAssembly2D::kPhysicalOnly, std::move(rhs));
   const std::vector<Eigen::MatrixXd> ghostFaceStates =
-      exchangeMPIInterfaceFaceStates2D(U, localMesh, reference_, communicator);
+      exchangeMPIInterfaceFaceStates2D(U, exchangeCache);
   if (ghostFaceStates.size() != localMesh.mpiInterfaceFaces().size()) {
     throw std::invalid_argument(
         "DGSpatialOperator2D MPI RHS ghost state count mismatch.");
@@ -338,15 +356,27 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHS(
     HyperbolicBoundaryAssembly2D boundaryAssembly) const {
   validateField(U);
 
-  const int np = numNodesPerElement();
+  Field2D rhs = volumeIntegral().computeVolumeRHS(reference_, *mesh_, equation(), U);
+  return computeHyperbolicRHSFromVolume(U, time, boundaryAssembly, std::move(rhs));
+}
+
+Field2D DGSpatialOperator2D::computeHyperbolicRHSFromVolume(
+    const Field2D& U, double time,
+    HyperbolicBoundaryAssembly2D boundaryAssembly, Field2D rhs) const {
+  validateField(U);
+  if (rhs.numVars() != numVariables() ||
+      rhs.numNodesPerElement() != numNodesPerElement() ||
+      rhs.numElements() != numElements()) {
+    throw std::invalid_argument(
+        "DGSpatialOperator2D volume RHS shape mismatch.");
+  }
+
   const int nfp = numFaceNodes();
   const int K = numElements();
   const int faceRows = OrthonormalLegendre2D::kNumFaces * nfp;
 
   const Eigen::MatrixXd& LIFT = reference_.liftMatrix();
   const Eigen::MatrixXi& faceNodeIndices = reference_.faceNodeIndices();
-
-  Field2D rhs = volumeIntegral().computeVolumeRHS(reference_, *mesh_, equation(), U);
 
   std::vector<Eigen::MatrixXd> faceFluxDeltas;
   faceFluxDeltas.reserve(numVariables());

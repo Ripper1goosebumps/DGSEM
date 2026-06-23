@@ -15,6 +15,14 @@ class SequentialHyperbolicStageHook2D final : public HyperbolicStageHook2D {
 
   std::string name() const override { return "Sequential"; }
   void apply(const DGSpatialOperator2D& spatial, Field2D& state) const override;
+  void applyWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const override;
+  void applyWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
 
   void append(std::shared_ptr<HyperbolicStageHook2D> hook);
   const std::vector<std::shared_ptr<HyperbolicStageHook2D>>& hooks() const noexcept {
@@ -31,6 +39,14 @@ class TVBMinmodLimiter2D final : public HyperbolicStageHook2D {
 
   std::string name() const override { return "TVBMinmod"; }
   void apply(const DGSpatialOperator2D& spatial, Field2D& state) const override;
+  void applyWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD) const override;
+  void applyWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
 
   double tvbConstant() const noexcept { return tvbConstant_; }
 

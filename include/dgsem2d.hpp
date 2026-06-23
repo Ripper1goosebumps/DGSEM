@@ -26,6 +26,7 @@
 #include "dgsem/equations/2d/navier_stokes_2d.hpp"
 #include "dgsem/fluxes/2d/hyperbolic_numerical_flux_2d.hpp"
 #include "dgsem/indicators/2d/shock_indicator_2d.hpp"
+#include "dgsem/io/2d/mpi_output_2d.hpp"
 #include "dgsem/limiters/2d/hyperbolic_limiters_2d.hpp"
 #include "dgsem/operators/2d/br1_parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/hyperbolic_parabolic_operator_2d.hpp"

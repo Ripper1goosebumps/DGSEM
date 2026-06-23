@@ -1,5 +1,6 @@
 #include "dgsem/operators/2d/volume_integral_2d.hpp"
 
+#include "dgsem/core/2d/mpi_interface_exchange_2d.hpp"
 #include "dgsem/equations/2d/euler_2d.hpp"
 #include "dgsem/fluxes/2d/hyperbolic_numerical_flux_2d.hpp"
 
@@ -280,6 +281,26 @@ Eigen::VectorXd EulerRanochaFlux2D::fluxY(
                           leftState, rightState, false);
 }
 
+Field2D VolumeIntegral2D::computeVolumeRHSWithMPIInterfaceFaces(
+    const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+    const HyperbolicEquation2D& equation, const Field2D& state,
+    const StaticLocalMesh2D& localMesh, MPI_Comm communicator) const {
+  const MPIInterfaceExchangeCache2D exchangeCache(localMesh, reference,
+                                                  communicator);
+  return computeVolumeRHSWithMPIInterfaceFaces(
+      reference, mesh, equation, state, localMesh, exchangeCache);
+}
+
+Field2D VolumeIntegral2D::computeVolumeRHSWithMPIInterfaceFaces(
+    const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+    const HyperbolicEquation2D& equation, const Field2D& state,
+    const StaticLocalMesh2D& localMesh,
+    const MPIInterfaceExchangeCache2D& exchangeCache) const {
+  (void)localMesh;
+  (void)exchangeCache;
+  return computeVolumeRHS(reference, mesh, equation, state);
+}
+
 Field2D StandardVolumeIntegral2D::computeVolumeRHS(
     const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
     const HyperbolicEquation2D& equation, const Field2D& state) const {
@@ -422,6 +443,54 @@ Field2D VolumeIntegralShockCapturingHG2D::computeVolumeRHS(
   const Eigen::VectorXd alpha = indicator_.computeAlpha(reference, mesh, equation, state);
   Field2D highOrderRhs =
       highOrderVolumeIntegral().computeVolumeRHS(reference, mesh, equation, state);
+
+  if (alpha.maxCoeff() <= 0.0) {
+    return highOrderRhs;
+  }
+
+  const Field2D lowOrderRhs =
+      computeSubcellFiniteVolumeRHS(reference, mesh, equation, lowOrderFlux(), state);
+  Field2D rhs = Field2D::zerosLike(highOrderRhs);
+
+  for (int element = 0; element < mesh.numElements(); ++element) {
+    const double alphaElement = alpha(element);
+    const double highOrderWeight = 1.0 - alphaElement;
+    for (int variable = 0; variable < equation.numVars(); ++variable) {
+      rhs.var(variable).col(element) =
+          highOrderWeight * highOrderRhs.var(variable).col(element) +
+          alphaElement * lowOrderRhs.var(variable).col(element);
+    }
+  }
+
+  return rhs;
+}
+
+Field2D VolumeIntegralShockCapturingHG2D::computeVolumeRHSWithMPIInterfaceFaces(
+    const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+    const HyperbolicEquation2D& equation, const Field2D& state,
+    const StaticLocalMesh2D& localMesh, MPI_Comm communicator) const {
+  const MPIInterfaceExchangeCache2D exchangeCache(localMesh, reference,
+                                                  communicator);
+  return computeVolumeRHSWithMPIInterfaceFaces(
+      reference, mesh, equation, state, localMesh, exchangeCache);
+}
+
+Field2D VolumeIntegralShockCapturingHG2D::computeVolumeRHSWithMPIInterfaceFaces(
+    const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
+    const HyperbolicEquation2D& equation, const Field2D& state,
+    const StaticLocalMesh2D& localMesh,
+    const MPIInterfaceExchangeCache2D& exchangeCache) const {
+  validateShape(reference, mesh, equation, state);
+  if (localMesh.numLocalElements() != mesh.numElements()) {
+    throw std::invalid_argument(
+        "VolumeIntegralShockCapturingHG2D MPI local mesh element count mismatch.");
+  }
+
+  const Eigen::VectorXd alpha = indicator_.computeAlphaWithMPIInterfaceFaces(
+      reference, mesh, equation, state, localMesh, exchangeCache);
+  Field2D highOrderRhs =
+      highOrderVolumeIntegral().computeVolumeRHSWithMPIInterfaceFaces(
+          reference, mesh, equation, state, localMesh, exchangeCache);
 
   if (alpha.maxCoeff() <= 0.0) {
     return highOrderRhs;

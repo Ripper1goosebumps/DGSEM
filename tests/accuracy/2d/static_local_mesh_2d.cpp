@@ -1,11 +1,14 @@
 #include "dgsem/core/2d/mesh_cache_2d.hpp"
 #include "dgsem/core/2d/quad/cartesian_quad_mesh_2d.hpp"
+#include "dgsem/core/2d/quad/curvilinear_quad_mesh_2d.hpp"
+#include "dgsem/core/2d/quad/hohq_mesh_reader_2d.hpp"
 #include "dgsem/core/2d/static_element_partition_2d.hpp"
 #include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
 #include "dgsem/utils/mpi_environment.hpp"
 
 #include <cmath>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 
@@ -66,7 +69,7 @@ int countMPIInterfaces(const dgsem::MeshTopology2D& topology,
   return count;
 }
 
-double localMeshArea(const dgsem::UnstructuredQuadMesh2D& mesh,
+double localMeshArea(const dgsem::Mesh2D& mesh,
                      const dgsem::OrthonormalLegendre2D& reference) {
   double area = 0.0;
   for (int element = 0; element < mesh.numElements(); ++element) {
@@ -93,7 +96,7 @@ void checkNonperiodicPartition(const dgsem::MPIEnvironment& mpi) {
   }
 
   require(local.hasMesh(), "StaticLocalMesh2D non-empty rank missing mesh.");
-  const dgsem::UnstructuredQuadMesh2D& mesh = local.mesh();
+  const dgsem::Mesh2D& mesh = local.mesh();
   require(mesh.numElements() == partition.localNumElements(),
           "StaticLocalMesh2D mesh element count mismatch.");
 
@@ -188,11 +191,75 @@ void checkPeriodicPartition(const dgsem::MPIEnvironment& mpi) {
   }
 }
 
+void checkCurvilinearPartition(const dgsem::MPIEnvironment& mpi) {
+  const dgsem::OrthonormalLegendre2D reference(4);
+  const std::filesystem::path meshPath =
+      std::filesystem::path(DGSEM_SOURCE_DIR) / "examples/2d/mesh/data" /
+      "hohq_cylinder_quad.mesh";
+  const dgsem::CurvilinearQuadMeshData2D globalData =
+      dgsem::readHohqMesh2D(meshPath);
+  const dgsem::CurvilinearQuadMesh2D globalMesh(globalData, reference);
+  const dgsem::StaticElementPartition2D partition(
+      globalMesh.numElements(), mpi.rank(), mpi.size());
+  const dgsem::StaticLocalMesh2D local =
+      dgsem::buildStaticLocalCurvilinearQuadMesh2D(
+          globalMesh, partition, reference);
+
+  require(local.hasMesh(),
+          "Static local HOHQ partition should own a local mesh.");
+  const auto* localCurvilinear =
+      dynamic_cast<const dgsem::CurvilinearQuadMesh2D*>(&local.mesh());
+  require(localCurvilinear != nullptr,
+          "Static local HOHQ partition lost the curvilinear mesh type.");
+  require(localCurvilinear->data().geometryDegree == globalData.geometryDegree,
+          "Static local HOHQ partition changed the geometry degree.");
+  require(localCurvilinear->jacobians().minCoeff() > 0.0,
+          "Static local HOHQ partition produced a non-positive Jacobian.");
+
+  int expectedCurvedFaces = 0;
+  for (const dgsem::CurvedQuadFace2D& curvedFace : globalData.curvedFaces) {
+    if (partition.ownsGlobalElement(curvedFace.element)) {
+      ++expectedCurvedFaces;
+    }
+  }
+  require(static_cast<int>(localCurvilinear->data().curvedFaces.size()) ==
+              expectedCurvedFaces,
+          "Static local HOHQ partition lost a curved face.");
+
+  for (const dgsem::StaticMeshMPIInterfaceFace2D& interfaceFace :
+       local.mpiInterfaceFaces()) {
+    const dgsem::FaceGeometry2D owned = localCurvilinear->faceGeometry(
+        interfaceFace.localElement, interfaceFace.localFaceInElement);
+    const dgsem::FaceGeometry2D neighbor = globalMesh.faceGeometry(
+        interfaceFace.neighborGlobalElement,
+        interfaceFace.neighborLocalFaceInElement);
+    for (int node = 0; node < reference.numFaceNodes(); ++node) {
+      const int neighborNode = interfaceFace.matchedNeighborNode(node);
+      requireNear(owned.x(node), neighbor.x(neighborNode), 1.0e-10,
+                  "Static local HOHQ MPI face x mismatch.");
+      requireNear(owned.y(node), neighbor.y(neighborNode), 1.0e-10,
+                  "Static local HOHQ MPI face y mismatch.");
+      requireNear(owned.nx(node), -neighbor.nx(neighborNode), 1.0e-10,
+                  "Static local HOHQ MPI face normal x mismatch.");
+      requireNear(owned.ny(node), -neighbor.ny(neighborNode), 1.0e-10,
+                  "Static local HOHQ MPI face normal y mismatch.");
+      requireNear(owned.sJ(node), neighbor.sJ(neighborNode), 1.0e-10,
+                  "Static local HOHQ MPI face Jacobian mismatch.");
+    }
+  }
+
+  const double partitionedArea = dgsem::mpiAllReduceSum(
+      localMeshArea(*localCurvilinear, reference), mpi.communicator());
+  requireNear(partitionedArea, localMeshArea(globalMesh, reference), 1.0e-11,
+              "Static local HOHQ partition changed the global area.");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   dgsem::MPIEnvironment mpi(argc, argv);
   checkNonperiodicPartition(mpi);
   checkPeriodicPartition(mpi);
+  checkCurvilinearPartition(mpi);
   return 0;
 }
