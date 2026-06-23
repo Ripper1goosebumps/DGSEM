@@ -29,9 +29,9 @@ constexpr double kYBottom = 0.0;
 constexpr double kYTop = 1.0;
 constexpr double kEndTime = 0.25;
 constexpr double kCfl = 0.10;
-const Eigen::Vector2d kVelocity(0.8, -0.35);
-const std::vector<int> kDegrees = {1, 2, 3, 4};
-const std::vector<int> kMeshSizes = {4, 8, 16, 32};
+const Eigen::Vector2d kVelocity(1.0, 1.0);
+const std::vector<int> kDegrees = {3};
+const std::vector<int> kMeshSizes = {16, 32, 64, 128};
 
 double wrapPeriodic(double x, double left, double right) {
   const double length = right - left;
