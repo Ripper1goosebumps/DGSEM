@@ -1,12 +1,65 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
+cache_dir = Path.cwd() / ".matplotlib-cache"
+cache_dir.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("MPLCONFIGDIR", str(cache_dir))
+os.environ.setdefault("XDG_CACHE_HOME", str(cache_dir))
+
+import matplotlib
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.tri as mtri
 import numpy as np
 import pandas as pd
+
+
+FILE_PATTERN = "dgsem2d_euler_imported_hohq_cylinder_mpi_solution_rank*.csv"
+REQUIRED_COLUMNS = {
+    "time",
+    "rank",
+    "global_element",
+    "node",
+    "x",
+    "y",
+    "rho",
+    "p",
+    "mach",
+}
+
+
+def load_solution(
+    solution: Path | None, input_dir: Path | None
+) -> tuple[pd.DataFrame, int]:
+    if input_dir is None:
+        if solution is None:
+            raise RuntimeError("Either --solution or --input-dir is required.")
+        paths = [solution]
+    else:
+        paths = sorted(input_dir.glob(FILE_PATTERN))
+        if not paths:
+            raise FileNotFoundError(
+                f"No files matching {FILE_PATTERN!r} were found in {input_dir}."
+            )
+
+    frames: list[pd.DataFrame] = []
+    for path in paths:
+        frame = pd.read_csv(path)
+        missing = REQUIRED_COLUMNS.difference(frame.columns)
+        if missing:
+            names = ", ".join(sorted(missing))
+            raise RuntimeError(f"{path} is missing required columns: {names}")
+        frames.append(frame)
+
+    merged = pd.concat(frames, ignore_index=True)
+    merged = merged.sort_values(["global_element", "node"]).reset_index(drop=True)
+    if merged.empty:
+        raise RuntimeError("The cylinder solution CSV data is empty.")
+    return merged, len(paths)
 
 
 def build_element_triangulation(
@@ -95,6 +148,7 @@ def plot_mach_lines(
     values: np.ndarray,
     output: Path,
     radius: float,
+    title: str,
 ) -> None:
     fig, ax = plt.subplots(figsize=(7.2, 6.2), constrained_layout=True)
     levels = contour_levels(values, 25)
@@ -104,7 +158,7 @@ def plot_mach_lines(
     ax.clabel(contours, contours.levels[::3], inline=True, fontsize=7,
               fmt="%.3f")
     finish_axes(ax, radius)
-    ax.set_title("Euler flow around a cylinder: Mach contours")
+    ax.set_title(title)
     fig.savefig(output, dpi=300)
     plt.close(fig)
 
@@ -113,52 +167,84 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Plot merged MPI HOHQ cylinder Euler solution."
     )
-    parser.add_argument("--solution", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--solution", type=Path)
+    source.add_argument(
+        "--input-dir",
+        type=Path,
+        help="Directory containing all MPI rank solution CSV files.",
+    )
     parser.add_argument("--metadata", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--cylinder-radius", type=float, default=0.35)
+    parser.add_argument(
+        "--mach-only",
+        action="store_true",
+        help="Generate only the colored and black-and-white Mach contour plots.",
+    )
     args = parser.parse_args()
 
-    frame = pd.read_csv(args.solution).reset_index(drop=True)
+    frame, source_file_count = load_solution(args.solution, args.input_dir)
     metadata = pd.read_csv(args.metadata).iloc[0]
     degree = int(metadata["degree"])
+    expected_ranks = int(metadata["ranks"])
     expected_rows = int(metadata["global_elements"]) * (degree + 1) ** 2
     if len(frame) != expected_rows:
         raise RuntimeError(
             f"Merged solution has {len(frame)} rows; expected {expected_rows}."
         )
+    if args.input_dir is not None and source_file_count != expected_ranks:
+        raise RuntimeError(
+            f"Found {source_file_count} rank files; metadata expects "
+            f"{expected_ranks}."
+        )
 
     triangulation = build_element_triangulation(frame, degree)
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = args.output_dir
+    if output_dir is None:
+        output_dir = (
+            args.input_dir
+            if args.input_dir is not None
+            else args.solution.parent
+        )
+    output_dir.mkdir(parents=True, exist_ok=True)
     prefix = "dgsem2d_euler_imported_hohq_cylinder_mpi"
+    case_label = (
+        f"N={degree}, Ma_inf={float(metadata['mach_inf']):g}, "
+        f"t={float(metadata['final_time']):g}"
+    )
 
-    plot_filled(
-        triangulation, frame["rho"].to_numpy(), "density",
-        "Euler flow around a cylinder: density",
-        args.output_dir / f"{prefix}_density_contour.png",
-        args.cylinder_radius,
-    )
-    plot_filled(
-        triangulation, frame["p"].to_numpy(), "pressure",
-        "Euler flow around a cylinder: pressure",
-        args.output_dir / f"{prefix}_pressure_contour.png",
-        args.cylinder_radius,
-    )
+    if not args.mach_only:
+        plot_filled(
+            triangulation, frame["rho"].to_numpy(), "density",
+            f"Euler flow around a cylinder: density ({case_label})",
+            output_dir / f"{prefix}_density_contour.png",
+            args.cylinder_radius,
+        )
+        plot_filled(
+            triangulation, frame["p"].to_numpy(), "pressure",
+            f"Euler flow around a cylinder: pressure ({case_label})",
+            output_dir / f"{prefix}_pressure_contour.png",
+            args.cylinder_radius,
+        )
     plot_filled(
         triangulation, frame["mach"].to_numpy(), "Mach number",
-        "Euler flow around a cylinder: Mach number",
-        args.output_dir / f"{prefix}_mach_contour.png",
+        f"Euler flow around a cylinder: Mach number ({case_label})",
+        output_dir / f"{prefix}_mach_contour.png",
         args.cylinder_radius,
     )
     plot_mach_lines(
         triangulation, frame["mach"].to_numpy(),
-        args.output_dir / f"{prefix}_mach_contours_bw.png",
+        output_dir / f"{prefix}_mach_contours_bw.png",
         args.cylinder_radius,
+        f"Euler flow around a cylinder: Mach contours ({case_label})",
     )
 
+    print(f"source_files={source_file_count}")
     print(f"rows={len(frame)}")
     print(f"triangles={len(triangulation.triangles)}")
-    print(f"output_dir={args.output_dir}")
+    print(f"mach_range=[{frame['mach'].min():.15g}, {frame['mach'].max():.15g}]")
+    print(f"output_dir={output_dir}")
 
 
 if __name__ == "__main__":

@@ -11,23 +11,30 @@ namespace dgsem {
 
 DGHyperbolicParabolicOperator2D::DGHyperbolicParabolicOperator2D(
     DGSpatialOperator2D hyperbolicOperator,
-    BR1ParabolicOperator2D parabolicOperator)
+    std::shared_ptr<ParabolicOperator2D> parabolicOperator)
     : hyperbolicOperator_(std::move(hyperbolicOperator)),
       parabolicOperator_(std::move(parabolicOperator)) {
+  if (!parabolicOperator_) {
+    throw std::invalid_argument(
+        "DGHyperbolicParabolicOperator2D requires a non-null parabolic "
+        "operator.");
+  }
   validateCompatibility();
 }
 
 void DGHyperbolicParabolicOperator2D::validateCompatibility() const {
-  if (&hyperbolicOperator_.mesh() != &parabolicOperator_.mesh()) {
+  if (&hyperbolicOperator_.mesh() != &parabolicOperator_->mesh()) {
     throw std::invalid_argument(
         "DGHyperbolicParabolicOperator2D requires both operators to share the "
         "same Mesh2D instance.");
   }
-  if (hyperbolicOperator_.numVariables() != parabolicOperator_.numVariables() ||
+  if (hyperbolicOperator_.numVariables() !=
+          parabolicOperator_->numVariables() ||
       hyperbolicOperator_.numNodesPerElement() !=
-          parabolicOperator_.numNodesPerElement() ||
-      hyperbolicOperator_.numFaceNodes() != parabolicOperator_.numFaceNodes() ||
-      hyperbolicOperator_.numElements() != parabolicOperator_.numElements()) {
+          parabolicOperator_->numNodesPerElement() ||
+      hyperbolicOperator_.numFaceNodes() !=
+          parabolicOperator_->numFaceNodes() ||
+      hyperbolicOperator_.numElements() != parabolicOperator_->numElements()) {
     throw std::invalid_argument(
         "DGHyperbolicParabolicOperator2D operator shape mismatch.");
   }
@@ -50,7 +57,7 @@ double DGHyperbolicParabolicOperator2D::estimateHyperbolicDt(
 
 double DGHyperbolicParabolicOperator2D::estimateParabolicDt(
     const Field2D& state, double cflParabolic) const {
-  return parabolicOperator_.estimateParabolicDt(state, cflParabolic);
+  return parabolicOperator_->estimateParabolicDt(state, cflParabolic);
 }
 
 double DGHyperbolicParabolicOperator2D::estimateHyperbolicParabolicDt(
@@ -113,12 +120,12 @@ DGHyperbolicParabolicOperator2D::computeHyperbolicRHSWithMPIInterfaceFaces(
 
 Field2D DGHyperbolicParabolicOperator2D::computeParabolicRHS(
     const Field2D& state) const {
-  return parabolicOperator_.computeParabolicRHS(state);
+  return parabolicOperator_->computeParabolicRHS(state);
 }
 
 Field2D DGHyperbolicParabolicOperator2D::computeParabolicRHS(
     const Field2D& state, double time) const {
-  return parabolicOperator_.computeParabolicRHS(state, time);
+  return parabolicOperator_->computeParabolicRHS(state, time);
 }
 
 Field2D
@@ -151,7 +158,7 @@ Field2D
 DGHyperbolicParabolicOperator2D::computeParabolicRHSWithMPIInterfaceFaces(
     const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
     const MPIInterfaceExchangeCache2D& exchangeCache) const {
-  return parabolicOperator_.computeParabolicRHSWithMPIInterfaceFaces(
+  return parabolicOperator_->computeParabolicRHSWithMPIInterfaceFaces(
       state, time, localMesh, exchangeCache);
 }
 
@@ -201,17 +208,17 @@ Field2D DGHyperbolicParabolicOperator2D::computeRHSWithMPIInterfaceFaces(
 
 Field2D DGHyperbolicParabolicOperator2D::computeGradientVariables(
     const Field2D& state) const {
-  return parabolicOperator_.computeGradientVariables(state);
+  return parabolicOperator_->computeGradientVariables(state);
 }
 
 ParabolicGradient2D DGHyperbolicParabolicOperator2D::computeGradient(
     const Field2D& state) const {
-  return parabolicOperator_.computeGradient(state);
+  return parabolicOperator_->computeGradient(state);
 }
 
 ParabolicGradient2D DGHyperbolicParabolicOperator2D::computeGradient(
     const Field2D& state, double time) const {
-  return parabolicOperator_.computeGradient(state, time);
+  return parabolicOperator_->computeGradient(state, time);
 }
 
 ParabolicGradient2D
@@ -244,7 +251,7 @@ ParabolicGradient2D
 DGHyperbolicParabolicOperator2D::computeGradientWithMPIInterfaceFaces(
     const Field2D& state, double time, const StaticLocalMesh2D& localMesh,
     const MPIInterfaceExchangeCache2D& exchangeCache) const {
-  return parabolicOperator_.computeGradientWithMPIInterfaceFaces(
+  return parabolicOperator_->computeGradientWithMPIInterfaceFaces(
       state, time, localMesh, exchangeCache);
 }
 

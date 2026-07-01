@@ -10,6 +10,7 @@
 #include "dgsem/indicators/2d/shock_indicator_2d.hpp"
 #include "dgsem/limiters/2d/hyperbolic_limiters_2d.hpp"
 #include "dgsem/operators/2d/br1_parabolic_operator_2d.hpp"
+#include "dgsem/operators/2d/br2_parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/hyperbolic_parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/hyperbolic_parabolic_solver_2d.hpp"
 #include "dgsem/operators/2d/parabolic_gradient_2d.hpp"
@@ -226,8 +227,10 @@ int main(int argc, char** argv) {
       0.0, 2.0, -1.0, 1.0, 8, 16, reference, periodicFaces);
   dgsem::DGSpatialOperator2D globalSpatial(reference, globalMesh, equation,
                                            flux, globalBoundary);
-  dgsem::BR1ParabolicOperator2D globalParabolic(reference, globalMesh,
-                                                diffusion);
+  auto globalParabolic = std::make_shared<dgsem::BR1ParabolicOperator2D>(
+      reference, globalMesh, diffusion);
+  auto globalBr2Parabolic = std::make_shared<dgsem::BR2ParabolicOperator2D>(
+      reference, globalMesh, diffusion);
   constexpr double cfl = 0.2;
   constexpr double timeAdvanceCfl = 0.05;
   constexpr double finalTime = 0.01;
@@ -274,9 +277,11 @@ int main(int argc, char** argv) {
   const dgsem::Field2D globalRhs =
       globalSpatial.computeHyperbolicRHS(globalState);
   const dgsem::ParabolicGradient2D globalGradient =
-      globalParabolic.computeGradient(globalState);
+      globalParabolic->computeGradient(globalState);
   const dgsem::Field2D globalParabolicRhs =
-      globalParabolic.computeParabolicRHS(globalState);
+      globalParabolic->computeParabolicRHS(globalState);
+  const dgsem::Field2D globalBr2ParabolicRhs =
+      globalBr2Parabolic->computeParabolicRHS(globalState);
   const double globalDt =
       globalSpatial.estimateHyperbolicDt(globalState, cfl);
   const double globalDensityResidualL2 = globalSpatial.variableL2Norm(
@@ -308,6 +313,7 @@ int main(int argc, char** argv) {
   double localAdvancedStateMaximum = 0.0;
   double localPartitionedGradientMaximum = 0.0;
   double localPartitionedParabolicMaximum = 0.0;
+  double localPartitionedBr2ParabolicMaximum = 0.0;
   double localHpAdvancedStateMaximum = 0.0;
   double localLimitedStateMaximum = 0.0;
   double localHgAlphaMaximum = 0.0;
@@ -321,8 +327,10 @@ int main(int argc, char** argv) {
     auto localBoundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
     dgsem::DGSpatialOperator2D localSpatial(reference, localMeshPtr, equation,
                                             flux, localBoundary);
-    dgsem::BR1ParabolicOperator2D localParabolic(reference, localMeshPtr,
-                                                 diffusion);
+    auto localParabolic = std::make_shared<dgsem::BR1ParabolicOperator2D>(
+        reference, localMeshPtr, diffusion);
+    auto localBr2Parabolic = std::make_shared<dgsem::BR2ParabolicOperator2D>(
+        reference, localMeshPtr, diffusion);
     const dgsem::Field2D localState =
         dgsem::extractLocalField2D(globalState, localMesh);
     dgsem::Field2D localLimitedState = localState;
@@ -369,7 +377,7 @@ int main(int argc, char** argv) {
         localPartitionedRhs, globalRhs, localMesh);
 
     const dgsem::ParabolicGradient2D localPartitionedGradient =
-        localParabolic.computeGradientWithMPIInterfaceFaces(
+        localParabolic->computeGradientWithMPIInterfaceFaces(
             localState, localMesh, mpi.communicator());
     localPartitionedGradientMaximum = std::max(
         compareAllLocalElements(localPartitionedGradient.dWdx(),
@@ -378,10 +386,16 @@ int main(int argc, char** argv) {
                                 globalGradient.dWdy(), localMesh));
 
     const dgsem::Field2D localPartitionedParabolicRhs =
-        localParabolic.computeParabolicRHSWithMPIInterfaceFaces(
+        localParabolic->computeParabolicRHSWithMPIInterfaceFaces(
             localState, localMesh, mpi.communicator());
     localPartitionedParabolicMaximum = compareAllLocalElements(
         localPartitionedParabolicRhs, globalParabolicRhs, localMesh);
+
+    const dgsem::Field2D localPartitionedBr2ParabolicRhs =
+        localBr2Parabolic->computeParabolicRHSWithMPIInterfaceFaces(
+            localState, localMesh, mpi.communicator());
+    localPartitionedBr2ParabolicMaximum = compareAllLocalElements(
+        localPartitionedBr2ParabolicRhs, globalBr2ParabolicRhs, localMesh);
 
     const double partitionedGlobalDt =
         localSpatial.estimateGlobalHyperbolicDt(localState, cfl,
@@ -428,6 +442,9 @@ int main(int argc, char** argv) {
   const double globalPartitionedParabolicMaximum =
       dgsem::mpiAllReduceMax(localPartitionedParabolicMaximum,
                              mpi.communicator());
+  const double globalPartitionedBr2ParabolicMaximum =
+      dgsem::mpiAllReduceMax(localPartitionedBr2ParabolicMaximum,
+                             mpi.communicator());
   const double globalHpAdvancedStateMaximum =
       dgsem::mpiAllReduceMax(localHpAdvancedStateMaximum, mpi.communicator());
   const double globalLimitedStateMaximum =
@@ -456,6 +473,8 @@ int main(int argc, char** argv) {
           "Partitioned BR1 gradient with MPI ghost interfaces must match global gradient.");
   require(globalPartitionedParabolicMaximum < 1.0e-10,
           "Partitioned BR1 parabolic RHS with MPI ghost interfaces must match global parabolic RHS.");
+  require(globalPartitionedBr2ParabolicMaximum < 1.0e-10,
+          "Partitioned BR2 parabolic RHS with MPI corrected-gradient interfaces must match global parabolic RHS.");
   require(globalAdvancedStateMaximum < 5.0e-11,
           "Partitioned Euler time advance must match global serial time advance.");
   require(globalHpAdvancedStateMaximum < 5.0e-10,

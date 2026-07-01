@@ -460,7 +460,7 @@ int main(int argc, char** argv) {
     dgsem::DGSpatialOperator2D hyperbolic(
         reference, mesh, equation, surfaceFlux, hyperbolicBoundary,
         volumeIntegral);
-    dgsem::BR1ParabolicOperator2D parabolic(reference, mesh, diffusion,
+    auto parabolic = std::make_shared<dgsem::BR1ParabolicOperator2D>(reference, mesh, diffusion,
                                             parabolicBoundary);
     dgsem::DGHyperbolicParabolicOperator2D spatial(hyperbolic, parabolic);
     dgsem::DGHyperbolicParabolicSolver2D solver(

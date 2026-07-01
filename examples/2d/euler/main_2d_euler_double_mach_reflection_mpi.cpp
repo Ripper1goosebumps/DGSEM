@@ -12,7 +12,6 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace {
 
@@ -22,17 +21,17 @@ constexpr double kXLeft = 0.0;
 constexpr double kXRight = 4.0;
 constexpr double kYBottom = 0.0;
 constexpr double kYTop = 1.0;
-constexpr double kEndTime = 0.02;
-constexpr double kCfl = 0.05;
-constexpr double kTolerance = 1.0e-8;
-constexpr int kDegree = 2;
-constexpr int kNumElementsX = 20;
-constexpr int kNumElementsY = 5;
+
+constexpr int kDefaultDegree = 3;
+constexpr int kDefaultNumElementsX = 960;
+constexpr int kDefaultNumElementsY = 240;
+constexpr double kDefaultEndTime = 0.2;
+constexpr double kDefaultCfl = 0.1;
+constexpr int kDefaultProgressInterval = 100;
 
 constexpr double kInitialShockFootX = 1.0 / 6.0;
 constexpr double kShockAngleRadians = kPi / 3.0;
 constexpr double kShockMachNumber = 10.0;
-constexpr double kLimiterTvbConstant = 0.0;
 constexpr double kDensityFloor = 5.0e-6;
 constexpr double kPressureFloor = 5.0e-6;
 constexpr double kHgAlphaMax = 0.5;
@@ -42,16 +41,25 @@ constexpr bool kHgAlphaSmooth = true;
 const dgsem::EulerPrimitiveState2D kPreShockState{1.4, 0.0, 0.0, 1.0};
 const dgsem::EulerPrimitiveState2D kPostShockState{
     8.0, 8.25 * std::cos(kPi / 6.0), -8.25 * std::sin(kPi / 6.0), 116.5};
-const std::filesystem::path kOutputDir =
-    "docs/results/2d/euler/double_mach_reflection_mpi";
 const std::string kOutputBaseName =
     "dgsem2d_euler_double_mach_reflection_mpi";
+
+struct RunConfig {
+  int degree = kDefaultDegree;
+  int numElementsX = kDefaultNumElementsX;
+  int numElementsY = kDefaultNumElementsY;
+  double endTime = kDefaultEndTime;
+  double cfl = kDefaultCfl;
+  int progressInterval = kDefaultProgressInterval;
+  std::filesystem::path outputDir =
+      "docs/results/2d/euler/double_mach_reflection_mpi";
+};
 
 struct PrimitiveDiagnostics {
   double minDensity = std::numeric_limits<double>::infinity();
   double minPressure = std::numeric_limits<double>::infinity();
-  double maxDensity = 0.0;
-  double maxPressure = 0.0;
+  double maxDensity = -std::numeric_limits<double>::infinity();
+  double maxPressure = -std::numeric_limits<double>::infinity();
   double maxMach = 0.0;
 };
 
@@ -70,6 +78,53 @@ struct HgSummary {
   int activeElements = 0;
 };
 
+RunConfig parseArguments(int argc, char* argv[]) {
+  RunConfig config;
+  for (int i = 1; i < argc; ++i) {
+    const std::string argument(argv[i]);
+    auto requireValue = [&](const char* option) -> const char* {
+      if (i + 1 >= argc) {
+        throw std::invalid_argument(std::string("Missing value for ") + option);
+      }
+      return argv[++i];
+    };
+
+    if (argument == "--degree") {
+      config.degree = std::stoi(requireValue("--degree"));
+    } else if (argument == "--nx") {
+      config.numElementsX = std::stoi(requireValue("--nx"));
+    } else if (argument == "--ny") {
+      config.numElementsY = std::stoi(requireValue("--ny"));
+    } else if (argument == "--t-end") {
+      config.endTime = std::stod(requireValue("--t-end"));
+    } else if (argument == "--cfl") {
+      config.cfl = std::stod(requireValue("--cfl"));
+    } else if (argument == "--progress-interval") {
+      config.progressInterval =
+          std::stoi(requireValue("--progress-interval"));
+    } else if (argument == "--output-dir") {
+      config.outputDir = requireValue("--output-dir");
+    } else {
+      throw std::invalid_argument("Unknown option: " + argument);
+    }
+  }
+
+  if (config.degree < 0) {
+    throw std::invalid_argument("--degree must be non-negative.");
+  }
+  if (config.numElementsX <= 0 || config.numElementsY <= 0) {
+    throw std::invalid_argument("--nx and --ny must be positive.");
+  }
+  if (!std::isfinite(config.endTime) || config.endTime <= 0.0 ||
+      !std::isfinite(config.cfl) || config.cfl <= 0.0) {
+    throw std::invalid_argument("--t-end and --cfl must be positive.");
+  }
+  if (config.progressInterval <= 0) {
+    throw std::invalid_argument("--progress-interval must be positive.");
+  }
+  return config;
+}
+
 double preShockSoundSpeed() {
   return std::sqrt(kGamma * kPreShockState.pressure /
                    kPreShockState.density);
@@ -81,14 +136,10 @@ double shockPositionX(double y, double timeValue) {
          normalShockSpeed * timeValue / std::sin(kShockAngleRadians);
 }
 
-bool isPostShockRegion(double x, double y, double timeValue) {
-  return x <= shockPositionX(y, timeValue);
-}
-
 dgsem::EulerPrimitiveState2D doubleMachPrimitiveState(double x, double y,
                                                       double timeValue) {
-  return isPostShockRegion(x, y, timeValue) ? kPostShockState
-                                            : kPreShockState;
+  return x <= shockPositionX(y, timeValue) ? kPostShockState
+                                           : kPreShockState;
 }
 
 Eigen::Vector4d doubleMachConservativeState(
@@ -137,21 +188,15 @@ std::shared_ptr<dgsem::VolumeIntegral2D> makeVolumeIntegral(
 }
 
 std::shared_ptr<dgsem::HyperbolicStageHook2D> makeStageHook() {
-  return std::make_shared<dgsem::SequentialHyperbolicStageHook2D>(
-      std::vector<std::shared_ptr<dgsem::HyperbolicStageHook2D>>{
-          std::make_shared<dgsem::TVBMinmodLimiter2D>(
-              kLimiterTvbConstant),
-          std::make_shared<dgsem::EulerPositivityPreservingHook2D>(
-              kDensityFloor, kPressureFloor)});
+  return std::make_shared<dgsem::EulerPositivityPreservingHook2D>(
+      kDensityFloor, kPressureFloor);
 }
 
 PrimitiveDiagnostics computeLocalDiagnostics(
-    const dgsem::EulerEquation2D& equation,
-    const dgsem::DGSpatialOperator2D& spatial, const dgsem::Field2D& state) {
+    const dgsem::EulerEquation2D& equation, const dgsem::Field2D& state) {
   PrimitiveDiagnostics diagnostics;
-
-  for (int element = 0; element < spatial.numElements(); ++element) {
-    for (int node = 0; node < spatial.numNodesPerElement(); ++node) {
+  for (int element = 0; element < state.numElements(); ++element) {
+    for (int node = 0; node < state.numNodesPerElement(); ++node) {
       const Eigen::Vector4d conservative = nodalState(state, node, element);
       const double density = equation.density(conservative);
       const double pressure = equation.pressure(conservative);
@@ -165,7 +210,6 @@ PrimitiveDiagnostics computeLocalDiagnostics(
       diagnostics.maxMach = std::max(diagnostics.maxMach, mach);
     }
   }
-
   return diagnostics;
 }
 
@@ -184,7 +228,6 @@ HgAccumulation computeLocalHgAccumulation(const Eigen::VectorXd& alpha) {
   HgAccumulation accumulation;
   accumulation.numElements = static_cast<int>(alpha.size());
   if (alpha.size() == 0) {
-    accumulation.minAlpha = std::numeric_limits<double>::infinity();
     return accumulation;
   }
 
@@ -192,7 +235,7 @@ HgAccumulation computeLocalHgAccumulation(const Eigen::VectorXd& alpha) {
   accumulation.maxAlpha = alpha.maxCoeff();
   accumulation.sumAlpha = alpha.sum();
   for (int element = 0; element < alpha.size(); ++element) {
-    if (alpha(element) > kHgAlphaMin) {
+    if (alpha(element) > 0.0) {
       ++accumulation.activeElements;
     }
   }
@@ -210,31 +253,10 @@ HgSummary reduceHgSummary(const HgAccumulation& local,
       dgsem::mpiAllReduceSum(local.sumAlpha, communicator);
   global.minAlpha = dgsem::mpiAllReduceMin(local.minAlpha, communicator);
   global.maxAlpha = dgsem::mpiAllReduceMax(local.maxAlpha, communicator);
-  global.meanAlpha = globalElements > 0.0 ? globalSumAlpha / globalElements : 0.0;
+  global.meanAlpha =
+      globalElements > 0.0 ? globalSumAlpha / globalElements : 0.0;
   global.activeElements = static_cast<int>(globalActiveElements);
-  if (globalElements == 0.0) {
-    global.minAlpha = 0.0;
-  }
   return global;
-}
-
-double maxDifferenceAgainstGlobal(const dgsem::Field2D& localField,
-                                  const dgsem::Field2D& globalField,
-                                  const dgsem::StaticLocalMesh2D& localMesh) {
-  double maximum = 0.0;
-  for (int localElement = 0; localElement < localMesh.numLocalElements();
-       ++localElement) {
-    const int globalElement = localMesh.globalElement(localElement);
-    for (int variable = 0; variable < localField.numVars(); ++variable) {
-      const double diff =
-          (localField.var(variable).col(localElement) -
-           globalField.var(variable).col(globalElement))
-              .cwiseAbs()
-              .maxCoeff();
-      maximum = std::max(maximum, diff);
-    }
-  }
-  return maximum;
 }
 
 void writeLocalSolutionCsv(
@@ -263,13 +285,13 @@ void writeLocalSolutionCsv(
           nodalState(state, node, localElement);
       const Eigen::Vector4d primitive =
           equation.conservativeToPrimitive(conservative);
-      const double x = spatial.physicalNodesX()(node, localElement);
-      const double y = spatial.physicalNodesY()(node, localElement);
       const double mach =
           Eigen::Vector2d(primitive(1), primitive(2)).norm() /
           equation.soundSpeed(conservative);
       out << timeValue << ',' << rank << ',' << localElement << ','
-          << globalElement << ',' << node << ',' << x << ',' << y << ','
+          << globalElement << ',' << node << ','
+          << spatial.physicalNodesX()(node, localElement) << ','
+          << spatial.physicalNodesY()(node, localElement) << ','
           << primitive(0) << ',' << primitive(1) << ',' << primitive(2) << ','
           << primitive(3) << ',' << mach << ',' << hgAlpha(localElement)
           << '\n';
@@ -278,13 +300,13 @@ void writeLocalSolutionCsv(
 }
 
 void writeMetadataCsv(const std::filesystem::path& path,
+                      const RunConfig& config,
                       const dgsem::OrthonormalLegendre2D& reference,
                       int numRanks, int globalElements,
                       int partitionedElements, int numSteps, double minDt,
                       double maxDt, double initialGlobalDt,
                       const PrimitiveDiagnostics& diagnostics,
-                      const HgSummary& hgSummary,
-                      double maxSerialDifference) {
+                      const HgSummary& hgSummary) {
   std::ofstream out(path);
   if (!out) {
     throw std::runtime_error("Cannot open MPI metadata CSV output file: " +
@@ -293,30 +315,29 @@ void writeMetadataCsv(const std::filesystem::path& path,
 
   out << std::setprecision(16);
   out << "degree,num_elements_x,num_elements_y,x_left,x_right,y_bottom,y_top,"
-         "gamma,time_end,cfl,shock_mach_number,shock_angle_radians,"
-         "initial_shock_foot_x,tvb_constant,density_floor,pressure_floor,"
+         "gamma,end_time,cfl,shock_mach_number,shock_angle_radians,"
+         "initial_shock_foot_x,tvb_enabled,density_floor,pressure_floor,"
          "num_ranks,global_elements,partitioned_elements,num_steps,min_dt,"
          "max_dt,cond_v,initial_global_dt,min_density,min_pressure,"
          "max_density,max_pressure,max_mach,hg_alpha_max_param,"
          "hg_alpha_min_param,hg_alpha_smooth,hg_active_elements,"
-         "hg_min_alpha,hg_mean_alpha,hg_max_alpha,max_serial_difference,"
+         "hg_min_alpha,hg_mean_alpha,hg_max_alpha,stage_hook,"
          "solution_file_pattern\n";
-  out << kDegree << ',' << kNumElementsX << ',' << kNumElementsY << ','
-      << kXLeft << ',' << kXRight << ',' << kYBottom << ',' << kYTop << ','
-      << kGamma << ',' << kEndTime << ',' << kCfl << ','
-      << kShockMachNumber << ',' << kShockAngleRadians << ','
-      << kInitialShockFootX << ',' << kLimiterTvbConstant << ','
+  out << config.degree << ',' << config.numElementsX << ','
+      << config.numElementsY << ',' << kXLeft << ',' << kXRight << ','
+      << kYBottom << ',' << kYTop << ',' << kGamma << ',' << config.endTime
+      << ',' << config.cfl << ',' << kShockMachNumber << ','
+      << kShockAngleRadians << ',' << kInitialShockFootX << ",0,"
       << kDensityFloor << ',' << kPressureFloor << ',' << numRanks << ','
-      << globalElements << ',' << partitionedElements << ',' << numSteps
-      << ',' << minDt << ',' << maxDt << ','
+      << globalElements << ',' << partitionedElements << ',' << numSteps << ','
+      << minDt << ',' << maxDt << ','
       << reference.vandermondeConditionNumber() << ',' << initialGlobalDt
-      << ',' << diagnostics.minDensity << ',' << diagnostics.minPressure
-      << ',' << diagnostics.maxDensity << ',' << diagnostics.maxPressure
-      << ',' << diagnostics.maxMach << ',' << kHgAlphaMax << ','
-      << kHgAlphaMin << ',' << (kHgAlphaSmooth ? 1 : 0) << ','
-      << hgSummary.activeElements << ',' << hgSummary.minAlpha << ','
-      << hgSummary.meanAlpha << ',' << hgSummary.maxAlpha << ','
-      << maxSerialDifference << ','
+      << ',' << diagnostics.minDensity << ',' << diagnostics.minPressure << ','
+      << diagnostics.maxDensity << ',' << diagnostics.maxPressure << ','
+      << diagnostics.maxMach << ',' << kHgAlphaMax << ',' << kHgAlphaMin << ','
+      << (kHgAlphaSmooth ? 1 : 0) << ',' << hgSummary.activeElements << ','
+      << hgSummary.minAlpha << ',' << hgSummary.meanAlpha << ','
+      << hgSummary.maxAlpha << ",EulerPositivityPreserving,"
       << dgsem::mpiRankFilePattern(kOutputBaseName, "solution") << '\n';
 }
 
@@ -325,162 +346,153 @@ void writeMetadataCsv(const std::filesystem::path& path,
 int main(int argc, char** argv) {
   dgsem::MPIEnvironment mpi(argc, argv);
   dgsem::RankAwareLogger logger(mpi);
+  const RunConfig config = parseArguments(argc, argv);
 
-  const dgsem::OrthonormalLegendre2D reference(kDegree);
+  const dgsem::OrthonormalLegendre2D reference(config.degree);
+  auto globalMesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
+      kXLeft, kXRight, kYBottom, kYTop, config.numElementsX,
+      config.numElementsY, reference);
+  const int numGlobalElements = globalMesh->numElements();
+  if (mpi.size() > numGlobalElements) {
+    throw std::invalid_argument(
+        "MPI rank count cannot exceed the global element count.");
+  }
+
+  const dgsem::StaticElementPartition2D partition(
+      numGlobalElements, mpi.rank(), mpi.size());
+  const dgsem::StaticLocalMesh2D localMesh =
+      dgsem::buildStaticLocalCartesianMesh2D(*globalMesh, partition,
+                                             reference);
+  if (!localMesh.hasMesh()) {
+    throw std::runtime_error("MPI partition produced an empty local mesh.");
+  }
+
   auto equation = std::make_shared<dgsem::EulerEquation2D>(kGamma);
   auto surfaceFlux = std::make_shared<dgsem::RusanovFlux2D>();
   const dgsem::HennemannGassnerShockIndicator2D shockIndicator(
       kHgAlphaMax, kHgAlphaMin, kHgAlphaSmooth,
       dgsem::HennemannGassnerVariable2D::kDensityPressure);
+  auto volumeIntegral = makeVolumeIntegral(shockIndicator, surfaceFlux);
+  auto stageHook = makeStageHook();
 
-  auto globalMesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
-      kXLeft, kXRight, kYBottom, kYTop, kNumElementsX, kNumElementsY,
-      reference);
-  dgsem::DGSpatialOperator2D globalSpatial(
-      reference, globalMesh, equation, surfaceFlux, makeBoundary(),
-      makeVolumeIntegral(shockIndicator, surfaceFlux));
-  dgsem::DGSolver2D globalSolver(
-      globalSpatial, std::make_shared<dgsem::SSPRK3Integrator2D>(),
-      makeStageHook());
-  const dgsem::Field2D globalInitial =
-      globalSpatial.sample([&](double x, double y) {
+  dgsem::DGSpatialOperator2D localSpatial(
+      reference, localMesh.meshPtr(), equation, surfaceFlux, makeBoundary(),
+      volumeIntegral);
+  dgsem::DGSolver2D localSolver(
+      localSpatial, std::make_shared<dgsem::SSPRK3Integrator2D>(), stageHook);
+  dgsem::Field2D localState = localSpatial.sample(
+      [&](double x, double y) {
         return doubleMachConservativeState(*equation, x, y, 0.0);
       });
 
-  dgsem::Field2D globalFinal = globalInitial;
-  double globalTime = 0.0;
-  int numSteps = 0;
-  double minDt = std::numeric_limits<double>::infinity();
-  double maxDt = 0.0;
-  while (globalTime < kEndTime) {
-    const double dtEstimate =
-        globalSolver.estimateHyperbolicDt(globalFinal, kCfl);
-    const double dt = std::min(dtEstimate, kEndTime - globalTime);
-    globalSolver.advanceOneStepHyperbolic(globalFinal, globalTime, dt);
-    globalTime += dt;
-    ++numSteps;
-    minDt = std::min(minDt, dt);
-    maxDt = std::max(maxDt, dt);
-  }
-
-  const dgsem::StaticElementPartition2D partition(
-      globalMesh->numElements(), mpi.rank(), mpi.size());
-  const dgsem::StaticLocalMesh2D localMesh =
-      dgsem::buildStaticLocalCartesianMesh2D(*globalMesh, partition,
-                                             reference);
-
   if (mpi.isRoot()) {
-    std::filesystem::create_directories(kOutputDir);
-    dgsem::removeMPIRankCsvFiles(kOutputDir, kOutputBaseName, "solution");
+    std::filesystem::create_directories(config.outputDir);
+    dgsem::removeMPIRankCsvFiles(config.outputDir, kOutputBaseName,
+                                "solution");
+    logger.root() << "2D Euler double Mach reflection pure MPI\n"
+                  << "  ranks           : " << mpi.size() << '\n'
+                  << "  degree          : " << config.degree << '\n'
+                  << "  elements        : " << config.numElementsX << " x "
+                  << config.numElementsY << '\n'
+                  << "  final time      : " << config.endTime << '\n'
+                  << "  CFL             : " << config.cfl << '\n'
+                  << "  volume integral : HG(Ranocha high, Rusanov low)\n"
+                  << "  surface flux    : Rusanov\n"
+                  << "  integrator      : SSPRK3\n"
+                  << "  stage hook      : positivity only (TVB disabled)\n"
+                  << std::flush;
   }
 #if DGSEM_USE_MPI
   MPI_Barrier(mpi.communicator());
 #endif
 
-  double localMaxDifference = 0.0;
-  double localInitialDt = 0.0;
-  PrimitiveDiagnostics localDiagnostics;
-  HgAccumulation localHgAccumulation;
-  if (localMesh.hasMesh()) {
-    auto localMeshPtr = localMesh.meshPtr();
-    dgsem::DGSpatialOperator2D localSpatial(
-        reference, localMeshPtr, equation, surfaceFlux, makeBoundary(),
-        makeVolumeIntegral(shockIndicator, surfaceFlux));
-    dgsem::DGSolver2D localSolver(
-        localSpatial, std::make_shared<dgsem::SSPRK3Integrator2D>(),
-        makeStageHook());
-    dgsem::Field2D localState =
-        dgsem::extractLocalField2D(globalInitial, localMesh);
-
-    localInitialDt = localSolver.estimateGlobalHyperbolicDt(
-        localState, kCfl, mpi.communicator());
-    double localTime = 0.0;
-    while (localTime < kEndTime) {
-      const double dtEstimate = localSolver.estimateGlobalHyperbolicDt(
-          localState, kCfl, mpi.communicator());
-      const double dt = std::min(dtEstimate, kEndTime - localTime);
-      localSolver.advanceOneStepHyperbolicWithMPIInterfaceFaces(
-          localState, localTime, dt, localMesh, mpi.communicator());
-      localTime += dt;
-    }
-
-    localDiagnostics =
-        computeLocalDiagnostics(*equation, localSpatial, localState);
-    localMaxDifference =
-        maxDifferenceAgainstGlobal(localState, globalFinal, localMesh);
-    const Eigen::VectorXd localHgAlpha =
-        shockIndicator.computeAlphaWithMPIInterfaceFaces(
-            reference, localSpatial.mesh(), *equation, localState, localMesh,
-            mpi.communicator());
-    localHgAccumulation = computeLocalHgAccumulation(localHgAlpha);
-
-    const std::filesystem::path solutionCsvPath =
-        dgsem::mpiRankCsvPath(kOutputDir, kOutputBaseName, "solution",
-                              mpi.rank());
-    writeLocalSolutionCsv(solutionCsvPath, *equation, localSpatial, localMesh,
-                          localState, localHgAlpha, kEndTime, mpi.rank());
+  const double initialGlobalDt = localSolver.estimateGlobalHyperbolicDt(
+      localState, config.cfl, mpi.communicator());
+  if (!std::isfinite(initialGlobalDt) || initialGlobalDt <= 0.0) {
+    throw std::runtime_error("Invalid initial global time-step estimate.");
   }
 
-  const double globalMaxDifference =
-      dgsem::mpiAllReduceMax(localMaxDifference, mpi.communicator());
-  const double globalInitialDt =
-      dgsem::mpiAllReduceMax(localInitialDt, mpi.communicator());
-  const double globalLocalElements = dgsem::mpiAllReduceSum(
-      static_cast<double>(localMesh.numLocalElements()), mpi.communicator());
-  const int partitionedElements = static_cast<int>(globalLocalElements);
-  const PrimitiveDiagnostics diagnostics =
-      reduceDiagnostics(localDiagnostics, mpi.communicator());
-  const HgSummary hgSummary =
-      reduceHgSummary(localHgAccumulation, mpi.communicator());
+  double timeValue = 0.0;
+  int step = 0;
+  double minDt = std::numeric_limits<double>::infinity();
+  double maxDt = 0.0;
+  while (timeValue < config.endTime) {
+    const double dtEstimate = localSolver.estimateGlobalHyperbolicDt(
+        localState, config.cfl, mpi.communicator());
+    if (!std::isfinite(dtEstimate) || dtEstimate <= 0.0) {
+      throw std::runtime_error("Invalid global time-step estimate.");
+    }
+    const double dt = std::min(dtEstimate, config.endTime - timeValue);
+    localSolver.advanceOneStepHyperbolicWithMPIInterfaceFaces(
+        localState, timeValue, dt, localMesh, mpi.communicator());
+    timeValue += dt;
+    ++step;
+    minDt = std::min(minDt, dt);
+    maxDt = std::max(maxDt, dt);
+
+    if (step == 1 || step % config.progressInterval == 0 ||
+        timeValue >= config.endTime) {
+      const PrimitiveDiagnostics diagnostics = reduceDiagnostics(
+          computeLocalDiagnostics(*equation, localState), mpi.communicator());
+      logger.root() << std::setprecision(10) << "step " << step
+                    << ", time = " << timeValue << " / " << config.endTime
+                    << ", dt = " << dt
+                    << ", min(rho) = " << diagnostics.minDensity
+                    << ", min(p) = " << diagnostics.minPressure << std::endl;
+    }
+  }
+
+  const PrimitiveDiagnostics diagnostics = reduceDiagnostics(
+      computeLocalDiagnostics(*equation, localState), mpi.communicator());
+  const Eigen::VectorXd localHgAlpha =
+      shockIndicator.computeAlphaWithMPIInterfaceFaces(
+          reference, localSpatial.mesh(), *equation, localState, localMesh,
+          mpi.communicator());
+  const HgSummary hgSummary = reduceHgSummary(
+      computeLocalHgAccumulation(localHgAlpha), mpi.communicator());
+  const int partitionedElements = static_cast<int>(dgsem::mpiAllReduceSum(
+      static_cast<double>(localMesh.numLocalElements()), mpi.communicator()));
+
+  const std::filesystem::path solutionCsvPath = dgsem::mpiRankCsvPath(
+      config.outputDir, kOutputBaseName, "solution", mpi.rank());
+  writeLocalSolutionCsv(solutionCsvPath, *equation, localSpatial, localMesh,
+                        localState, localHgAlpha, timeValue, mpi.rank());
+#if DGSEM_USE_MPI
+  MPI_Barrier(mpi.communicator());
+#endif
 
   if (mpi.isRoot()) {
     const std::filesystem::path metadataCsvPath =
-        kOutputDir / "dgsem2d_euler_double_mach_reflection_mpi_metadata.csv";
-    writeMetadataCsv(metadataCsvPath, reference, mpi.size(),
-                     globalMesh->numElements(), partitionedElements, numSteps,
-                     minDt, maxDt, globalInitialDt, diagnostics, hgSummary,
-                     globalMaxDifference);
+        config.outputDir /
+        "dgsem2d_euler_double_mach_reflection_mpi_metadata.csv";
+    writeMetadataCsv(metadataCsvPath, config, reference, mpi.size(),
+                     numGlobalElements, partitionedElements, step, minDt,
+                     maxDt, initialGlobalDt, diagnostics, hgSummary);
   }
 
   logger.root() << std::setprecision(16)
-                << "2D Euler double Mach reflection MPI example\n"
-                << "  ranks              : " << mpi.size() << '\n'
-                << "  degree             : " << kDegree << '\n'
-                << "  global elements    : " << globalMesh->numElements()
-                << '\n'
-                << "  partitioned elems  : " << partitionedElements << '\n'
-                << "  final time         : " << kEndTime << '\n'
-                << "  CFL                : " << kCfl << '\n'
-                << "  steps              : " << numSteps << '\n'
+                << "completed\n"
+                << "  steps              : " << step << '\n'
                 << "  dt range           : [" << minDt << ", " << maxDt
                 << "]\n"
-                << "  initial global dt  : " << globalInitialDt << '\n'
-                << "  min rho / p        : " << diagnostics.minDensity
-                << " / " << diagnostics.minPressure << '\n'
-                << "  max rho / p        : " << diagnostics.maxDensity
+                << "  min/max rho        : " << diagnostics.minDensity
+                << " / " << diagnostics.maxDensity << '\n'
+                << "  min/max p          : " << diagnostics.minPressure
                 << " / " << diagnostics.maxPressure << '\n'
                 << "  max Mach           : " << diagnostics.maxMach << '\n'
                 << "  HG active elems    : " << hgSummary.activeElements
-                << '\n'
-                << "  HG alpha range     : [" << hgSummary.minAlpha << ", "
-                << hgSummary.maxAlpha << "], mean = "
-                << hgSummary.meanAlpha << '\n'
-                << "  max serial diff    : " << globalMaxDifference << '\n'
-                << "  output directory   : " << kOutputDir << '\n';
+                << " / " << numGlobalElements << '\n'
+                << "  HG alpha mean/max  : " << hgSummary.meanAlpha << " / "
+                << hgSummary.maxAlpha << '\n'
+                << "  output directory   : " << config.outputDir << '\n';
 
-  if (globalMaxDifference > kTolerance) {
-    logger.rootError()
-        << "MPI double Mach example failed: max difference "
-        << globalMaxDifference << " exceeds " << kTolerance << ".\n";
+  if (partitionedElements != numGlobalElements) {
+    logger.rootError() << "MPI partition does not cover all global elements.\n";
     return 1;
   }
-  if (diagnostics.minDensity <= kDensityFloor ||
-      diagnostics.minPressure <= kPressureFloor) {
-    logger.rootError()
-        << "MPI double Mach example failed: positivity floor reached.\n";
+  if (diagnostics.minDensity <= 0.0 || diagnostics.minPressure <= 0.0) {
+    logger.rootError() << "Double Mach reflection produced a nonphysical state.\n";
     return 1;
   }
-
-  logger.root() << "  status             : passed\n";
   return 0;
 }

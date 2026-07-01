@@ -3,6 +3,7 @@
 #include <Eigen/Dense>
 
 #include <functional>
+#include <memory>
 
 #include "dgsem/core/2d/field_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
@@ -10,8 +11,8 @@
 #include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/equation_2d.hpp"
 #include "dgsem/equations/2d/navier_stokes_2d.hpp"
-#include "dgsem/operators/2d/br1_parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/parabolic_gradient_2d.hpp"
+#include "dgsem/operators/2d/parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
 #include "dgsem/utils/mpi_compat.hpp"
 
@@ -22,11 +23,12 @@ class MPIInterfaceExchangeCache2D;
 class DGHyperbolicParabolicOperator2D final {
  public:
   DGHyperbolicParabolicOperator2D(DGSpatialOperator2D hyperbolicOperator,
-                                  BR1ParabolicOperator2D parabolicOperator);
+                                  std::shared_ptr<ParabolicOperator2D>
+                                      parabolicOperator);
 
   int numVariables() const noexcept { return hyperbolicOperator_.numVariables(); }
   int numGradientVariables() const noexcept {
-    return parabolicOperator_.numGradientVariables();
+    return parabolicOperator_->numGradientVariables();
   }
   int numNodesPerElement() const noexcept {
     return hyperbolicOperator_.numNodesPerElement();
@@ -37,8 +39,8 @@ class DGHyperbolicParabolicOperator2D final {
   const DGSpatialOperator2D& hyperbolicOperator() const noexcept {
     return hyperbolicOperator_;
   }
-  const BR1ParabolicOperator2D& parabolicOperator() const noexcept {
-    return parabolicOperator_;
+  const ParabolicOperator2D& parabolicOperator() const noexcept {
+    return *parabolicOperator_;
   }
   const OrthonormalLegendre2D& reference() const noexcept {
     return hyperbolicOperator_.reference();
@@ -48,7 +50,7 @@ class DGHyperbolicParabolicOperator2D final {
     return hyperbolicOperator_.equation();
   }
   const CompressibleNavierStokesDiffusion2D& diffusion() const noexcept {
-    return parabolicOperator_.diffusion();
+    return parabolicOperator_->diffusion();
   }
 
   const Eigen::MatrixXd& physicalNodesX() const noexcept {
@@ -132,7 +134,7 @@ class DGHyperbolicParabolicOperator2D final {
   void validateCompatibility() const;
 
   DGSpatialOperator2D hyperbolicOperator_;
-  BR1ParabolicOperator2D parabolicOperator_;
+  std::shared_ptr<ParabolicOperator2D> parabolicOperator_;
 };
 
 }  // namespace dgsem

@@ -263,7 +263,7 @@ int main(int argc, char** argv) {
       reference, periodicFaces);
   dgsem::DGSpatialOperator2D globalHyperbolic(
       reference, globalMesh, equation, surfaceFlux, boundary, volumeIntegral);
-  dgsem::BR1ParabolicOperator2D globalParabolic(reference, globalMesh,
+  auto globalParabolic = std::make_shared<dgsem::BR1ParabolicOperator2D>(reference, globalMesh,
                                                 diffusion);
   dgsem::DGHyperbolicParabolicOperator2D globalSpatial(globalHyperbolic,
                                                        globalParabolic);
@@ -303,7 +303,7 @@ int main(int argc, char** argv) {
     dgsem::DGSpatialOperator2D localHyperbolic(
         reference, localMeshPtr, equation, surfaceFlux, localBoundary,
         volumeIntegral);
-    dgsem::BR1ParabolicOperator2D localParabolic(reference, localMeshPtr,
+    auto localParabolic = std::make_shared<dgsem::BR1ParabolicOperator2D>(reference, localMeshPtr,
                                                  diffusion);
     dgsem::DGHyperbolicParabolicOperator2D localSpatial(localHyperbolic,
                                                         localParabolic);

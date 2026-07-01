@@ -279,6 +279,94 @@ std::vector<Eigen::MatrixXd> MPIInterfaceExchangeCache2D::exchangeFaceField(
   return states;
 }
 
+std::vector<Eigen::MatrixXd> MPIInterfaceExchangeCache2D::exchangeFaceMatrices(
+    const std::vector<Eigen::MatrixXd>& localFaceMatrices) const {
+  if (static_cast<int>(localFaceMatrices.size()) != numInterfaces_) {
+    throw std::invalid_argument(
+        "MPI interface matrix exchange face count mismatch.");
+  }
+  if (numInterfaces_ == 0) {
+    return {};
+  }
+
+  const int numVars = static_cast<int>(localFaceMatrices.front().cols());
+  if (numVars < 0) {
+    throw std::invalid_argument(
+        "MPI interface matrix exchange variable count mismatch.");
+  }
+  for (const Eigen::MatrixXd& faceMatrix : localFaceMatrices) {
+    if (faceMatrix.rows() != numFaceNodes_ || faceMatrix.cols() != numVars) {
+      throw std::invalid_argument(
+          "MPI interface matrix exchange local matrix shape mismatch.");
+    }
+  }
+
+  const int faceStateStride = numVars * numFaceNodes_;
+  std::vector<double> sendData(faceStateStride * sendEntries_.size(), 0.0);
+
+  int offset = 0;
+  for (const ExchangeEntry2D& entry : sendEntries_) {
+    const Eigen::MatrixXd& faceMatrix =
+        localFaceMatrices[entry.interfaceIndex];
+    for (int localNode = 0; localNode < numFaceNodes_; ++localNode) {
+      for (int variable = 0; variable < numVars; ++variable) {
+        sendData[offset++] = faceMatrix(localNode, variable);
+      }
+    }
+  }
+  if (offset != faceStateStride * static_cast<int>(sendEntries_.size())) {
+    throw std::logic_error(
+        "MPI interface matrix exchange packing count mismatch.");
+  }
+
+  const std::vector<int> sendDoubleCounts =
+      scaledCounts(sendFaceCounts_, faceStateStride);
+  const std::vector<int> receiveDoubleCounts =
+      scaledCounts(receiveFaceCounts_, faceStateStride);
+  const std::vector<int> sendDoubleDisplacements =
+      scaledCounts(sendFaceDisplacements_, faceStateStride);
+  const std::vector<int> receiveDoubleDisplacements =
+      scaledCounts(receiveFaceDisplacements_, faceStateStride);
+  std::vector<double> receiveData(totalCount(receiveDoubleCounts), 0.0);
+
+  checkMpiError(MPI_Alltoallv(
+                    sendData.empty() ? nullptr : sendData.data(),
+                    sendDoubleCounts.data(), sendDoubleDisplacements.data(),
+                    MPI_DOUBLE,
+                    receiveData.empty() ? nullptr : receiveData.data(),
+                    receiveDoubleCounts.data(),
+                    receiveDoubleDisplacements.data(), MPI_DOUBLE,
+                    communicator_),
+                "MPI_Alltoallv interface matrices");
+
+  if (static_cast<int>(receiveData.size()) !=
+      faceStateStride * static_cast<int>(receiveEntries_.size())) {
+    throw std::invalid_argument(
+        "MPI interface matrix exchange returned an unexpected size.");
+  }
+
+  std::vector<Eigen::MatrixXd> matrices(numInterfaces_);
+  for (Eigen::MatrixXd& matrix : matrices) {
+    matrix = Eigen::MatrixXd::Zero(numFaceNodes_, numVars);
+  }
+
+  offset = 0;
+  for (const ExchangeEntry2D& entry : receiveEntries_) {
+    Eigen::MatrixXd& matrix = matrices[entry.interfaceIndex];
+    for (int localNode = 0; localNode < numFaceNodes_; ++localNode) {
+      const int neighborNode =
+          entry.neighborStartNode + localNode * entry.neighborNodeIncrement;
+      for (int variable = 0; variable < numVars; ++variable) {
+        matrix(localNode, variable) =
+            receiveData[offset + neighborNode * numVars + variable];
+      }
+    }
+    offset += faceStateStride;
+  }
+
+  return matrices;
+}
+
 std::vector<Eigen::MatrixXd> MPIInterfaceExchangeCache2D::exchangeFaceStates(
     const Field2D& localField) const {
   return exchangeFaceField(localField);
@@ -298,6 +386,12 @@ std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceField2D(
   const MPIInterfaceExchangeCache2D exchangeCache(localMesh, reference,
                                                   communicator);
   return exchangeCache.exchangeFaceField(localField);
+}
+
+std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceMatrices2D(
+    const std::vector<Eigen::MatrixXd>& localFaceMatrices,
+    const MPIInterfaceExchangeCache2D& exchangeCache) {
+  return exchangeCache.exchangeFaceMatrices(localFaceMatrices);
 }
 
 std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceStates2D(
@@ -351,6 +445,20 @@ std::vector<Eigen::MatrixXd> MPIInterfaceExchangeCache2D::exchangeFaceField(
   return {};
 }
 
+std::vector<Eigen::MatrixXd> MPIInterfaceExchangeCache2D::exchangeFaceMatrices(
+    const std::vector<Eigen::MatrixXd>& localFaceMatrices) const {
+  if (static_cast<int>(localFaceMatrices.size()) != numInterfaces_) {
+    throw std::invalid_argument(
+        "MPI interface matrix exchange face count mismatch.");
+  }
+  if (numInterfaces_ != 0) {
+    throw std::logic_error(
+        "MPIInterfaceExchangeCache2D requires DGSEM_ENABLE_MPI=ON when "
+        "the local mesh contains MPI interface faces.");
+  }
+  return {};
+}
+
 std::vector<Eigen::MatrixXd> MPIInterfaceExchangeCache2D::exchangeFaceStates(
     const Field2D& localField) const {
   return exchangeFaceField(localField);
@@ -370,6 +478,12 @@ std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceField2D(
   const MPIInterfaceExchangeCache2D exchangeCache(localMesh, reference,
                                                   communicator);
   return exchangeCache.exchangeFaceField(localField);
+}
+
+std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceMatrices2D(
+    const std::vector<Eigen::MatrixXd>& localFaceMatrices,
+    const MPIInterfaceExchangeCache2D& exchangeCache) {
+  return exchangeCache.exchangeFaceMatrices(localFaceMatrices);
 }
 
 std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceStates2D(

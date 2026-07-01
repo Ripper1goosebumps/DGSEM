@@ -9,6 +9,7 @@
 #include "dgsem/core/2d/reference_element_2d.hpp"
 #include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/navier_stokes_2d.hpp"
+#include "dgsem/operators/2d/parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/parabolic_gradient_2d.hpp"
 #include "dgsem/utils/mpi_compat.hpp"
 
@@ -16,7 +17,7 @@ namespace dgsem {
 
 class MPIInterfaceExchangeCache2D;
 
-class BR1ParabolicOperator2D final {
+class BR1ParabolicOperator2D final : public ParabolicOperator2D {
  public:
   BR1ParabolicOperator2D(
       OrthonormalLegendre2D reference, std::shared_ptr<Mesh2D> mesh,
@@ -26,61 +27,72 @@ class BR1ParabolicOperator2D final {
       std::shared_ptr<CompressibleNavierStokesDiffusion2D> diffusion,
       std::shared_ptr<ParabolicBoundaryCondition2D> parabolicBoundary);
 
-  int numVariables() const noexcept { return diffusion_->numVars(); }
-  int numGradientVariables() const noexcept {
+  int numVariables() const noexcept override { return diffusion_->numVars(); }
+  int numGradientVariables() const noexcept override {
     return diffusion_->numGradientVars();
   }
-  int numNodesPerElement() const noexcept { return reference_.numNodes(); }
-  int numFaceNodes() const noexcept { return reference_.numFaceNodes(); }
-  int numElements() const noexcept { return mesh_->numElements(); }
+  int numNodesPerElement() const noexcept override {
+    return reference_.numNodes();
+  }
+  int numFaceNodes() const noexcept override { return reference_.numFaceNodes(); }
+  int numElements() const noexcept override { return mesh_->numElements(); }
 
-  const OrthonormalLegendre2D& reference() const noexcept { return reference_; }
-  const Mesh2D& mesh() const noexcept { return *mesh_; }
-  const CompressibleNavierStokesDiffusion2D& diffusion() const noexcept {
+  const OrthonormalLegendre2D& reference() const noexcept override {
+    return reference_;
+  }
+  const Mesh2D& mesh() const noexcept override { return *mesh_; }
+  const CompressibleNavierStokesDiffusion2D& diffusion()
+      const noexcept override {
     return *diffusion_;
   }
-  const ParabolicBoundaryCondition2D& parabolicBoundary() const noexcept {
+  const ParabolicBoundaryCondition2D& parabolicBoundary()
+      const noexcept override {
     return *parabolicBoundary_;
   }
-  const MeshComputationCache2D& meshCache() const noexcept { return meshCache_; }
+  const MeshComputationCache2D& meshCache() const noexcept override {
+    return meshCache_;
+  }
 
-  Field2D computeGradientVariables(const Field2D& conservativeState) const;
+  Field2D computeGradientVariables(
+      const Field2D& conservativeState) const override;
   double estimateParabolicDt(const Field2D& conservativeState,
-                             double cflParabolic) const;
-  ParabolicGradient2D computeGradient(const Field2D& conservativeState) const;
+                             double cflParabolic) const override;
+  ParabolicGradient2D computeGradient(
+      const Field2D& conservativeState) const override;
   ParabolicGradient2D computeGradient(const Field2D& conservativeState,
-                                      double time) const;
+                                      double time) const override;
   ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
       const Field2D& conservativeState, const StaticLocalMesh2D& localMesh,
-      MPI_Comm communicator = MPI_COMM_WORLD) const;
+      MPI_Comm communicator = MPI_COMM_WORLD) const override;
   ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
       const Field2D& conservativeState, double time,
       const StaticLocalMesh2D& localMesh,
-      MPI_Comm communicator = MPI_COMM_WORLD) const;
+      MPI_Comm communicator = MPI_COMM_WORLD) const override;
   ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
       const Field2D& conservativeState, const StaticLocalMesh2D& localMesh,
-      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
   ParabolicGradient2D computeGradientWithMPIInterfaceFaces(
       const Field2D& conservativeState, double time,
       const StaticLocalMesh2D& localMesh,
-      const MPIInterfaceExchangeCache2D& exchangeCache) const;
-  Field2D computeParabolicRHS(const Field2D& conservativeState) const;
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
+  Field2D computeParabolicRHS(
+      const Field2D& conservativeState) const override;
   Field2D computeParabolicRHS(const Field2D& conservativeState,
-                              double time) const;
+                              double time) const override;
   Field2D computeParabolicRHSWithMPIInterfaceFaces(
       const Field2D& conservativeState, const StaticLocalMesh2D& localMesh,
-      MPI_Comm communicator = MPI_COMM_WORLD) const;
+      MPI_Comm communicator = MPI_COMM_WORLD) const override;
   Field2D computeParabolicRHSWithMPIInterfaceFaces(
       const Field2D& conservativeState, double time,
       const StaticLocalMesh2D& localMesh,
-      MPI_Comm communicator = MPI_COMM_WORLD) const;
+      MPI_Comm communicator = MPI_COMM_WORLD) const override;
   Field2D computeParabolicRHSWithMPIInterfaceFaces(
       const Field2D& conservativeState, const StaticLocalMesh2D& localMesh,
-      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
   Field2D computeParabolicRHSWithMPIInterfaceFaces(
       const Field2D& conservativeState, double time,
       const StaticLocalMesh2D& localMesh,
-      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
 
  private:
   void validateConservativeField(const Field2D& conservativeState) const;

@@ -28,6 +28,9 @@ class MPIInterfaceExchangeCache2D final {
   std::vector<Eigen::MatrixXd> exchangeFaceField(
       const Field2D& localField) const;
 
+  std::vector<Eigen::MatrixXd> exchangeFaceMatrices(
+      const std::vector<Eigen::MatrixXd>& localFaceMatrices) const;
+
   std::vector<Eigen::MatrixXd> exchangeFaceStates(
       const Field2D& localField) const;
 
@@ -68,6 +71,10 @@ std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceField2D(
     const StaticLocalMesh2D& localMesh,
     const OrthonormalLegendre2D& reference,
     MPI_Comm communicator = MPI_COMM_WORLD);
+
+std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceMatrices2D(
+    const std::vector<Eigen::MatrixXd>& localFaceMatrices,
+    const MPIInterfaceExchangeCache2D& exchangeCache);
 
 std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceStates2D(
     const Field2D& localField,

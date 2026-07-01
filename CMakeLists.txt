@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 enable_testing()
 
 option(DGSEM_ENABLE_MPI "Build DGSEM with MPI support" ON)
+option(DGSEM_ENABLE_NATIVE_ARCH
+  "Enable host-specific compiler instructions such as AVX-512" OFF)
 
 find_package(Eigen3 3.3 QUIET NO_MODULE)
 if (NOT Eigen3_FOUND)
@@ -98,6 +100,7 @@ set(DGSEM1D_DISCRETIZATION_SOURCES
 
 set(DGSEM2D_DISCRETIZATION_SOURCES
   src/operators/2d/br1_parabolic_operator_2d.cpp
+  src/operators/2d/br2_parabolic_operator_2d.cpp
   src/operators/2d/hyperbolic_parabolic_operator_2d.cpp
   src/operators/2d/hyperbolic_parabolic_solver_2d.cpp
   src/operators/2d/parabolic_gradient_2d.cpp
@@ -135,8 +138,8 @@ else()
   target_compile_definitions(dgsem PUBLIC DGSEM_USE_MPI=0)
 endif()
 
-if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-  target_compile_options(dgsem PRIVATE -O3 -march=native)
+if (DGSEM_ENABLE_NATIVE_ARCH AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(dgsem PRIVATE -march=native)
 endif()
 
 function(add_dgsem_example target source)
@@ -210,6 +213,8 @@ if (DGSEM_ENABLE_MPI)
     examples/2d/navier_stokes/main_2d_navier_stokes_poiseuille_mpi.cpp)
   add_dgsem_example(dgsem2d_navier_stokes_flat_plate_mpi_example
     examples/2d/navier_stokes/main_2d_navier_stokes_flat_plate_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_viscous_shock_tube_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_viscous_shock_tube_mpi.cpp)
 endif()
 add_dgsem_example(dgsem2d_euler_imported_hohq_cylinder_example
   examples/2d/euler/main_2d_euler_imported_hohq_cylinder.cpp)
