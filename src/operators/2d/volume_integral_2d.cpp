@@ -58,12 +58,20 @@ double logarithmicMean(double left, double right) {
     throw std::invalid_argument("logarithmicMean requires positive arguments.");
   }
 
-  const double scale = std::max(std::abs(left), std::abs(right));
-  if (std::abs(right - left) <= 1.0e-12 * scale) {
-    return 0.5 * (left + right);
+  // Ismail-Roe expansion used by Trixi v0.15.8. Evaluating
+  // (right - left) / (log(right) - log(left)) directly loses accuracy when
+  // the two states are close, which creates a roundoff floor in entropy-
+  // conservative flux differencing.
+  const double f = (right - left) / (right + left);
+  const double f2 = f * f;
+  if (f2 < 1.0e-4) {
+    const double denominator =
+        2.0 + f2 * (2.0 / 3.0 +
+                    f2 * (2.0 / 5.0 + f2 * (2.0 / 7.0)));
+    return (left + right) / denominator;
   }
 
-  return (right - left) / (std::log(right) - std::log(left));
+  return (right - left) / std::log(right / left);
 }
 
 double inverseLogarithmicMean(double left, double right) {
@@ -71,12 +79,16 @@ double inverseLogarithmicMean(double left, double right) {
     throw std::invalid_argument("inverseLogarithmicMean requires positive arguments.");
   }
 
-  const double scale = std::max(std::abs(left), std::abs(right));
-  if (std::abs(right - left) <= 1.0e-12 * scale) {
-    return 1.0 / (0.5 * (left + right));
+  const double f = (right - left) / (right + left);
+  const double f2 = f * f;
+  if (f2 < 1.0e-4) {
+    const double numerator =
+        2.0 + f2 * (2.0 / 3.0 +
+                    f2 * (2.0 / 5.0 + f2 * (2.0 / 7.0)));
+    return numerator / (left + right);
   }
 
-  return (std::log(right) - std::log(left)) / (right - left);
+  return std::log(right / left) / (right - left);
 }
 
 Eigen::Vector4d eulerRanochaFlux(const EulerEquation2D& equation,
@@ -144,107 +156,108 @@ Field2D computeSubcellFiniteVolumeRHS(
   const int np1d = reference.numNodes1D();
   const int numElements = mesh.numElements();
   const Eigen::VectorXd& weights1D = reference.weights1D();
-  const Eigen::Vector2d unitX = Eigen::Vector2d::UnitX();
-  const Eigen::Vector2d unitY = Eigen::Vector2d::UnitY();
 
   Field2D rhs(numVars, np, numElements);
   rhs.setZero();
 
   for (int element = 0; element < numElements; ++element) {
-    std::vector<Eigen::VectorXd> fluxXAlongR((np1d + 1) * np1d);
-    std::vector<Eigen::VectorXd> fluxYAlongR((np1d + 1) * np1d);
-    std::vector<Eigen::VectorXd> fluxXAlongS(np1d * (np1d + 1));
-    std::vector<Eigen::VectorXd> fluxYAlongS(np1d * (np1d + 1));
+    std::vector<Eigen::VectorXd> fluxAlongR((np1d + 1) * np1d);
+    std::vector<Eigen::VectorXd> fluxAlongS(np1d * (np1d + 1));
 
-    auto xFluxR = [&](int interfaceIndex, int j) -> Eigen::VectorXd& {
-      return fluxXAlongR[j * (np1d + 1) + interfaceIndex];
+    auto rFlux = [&](int interfaceIndex, int j) -> Eigen::VectorXd& {
+      return fluxAlongR[j * (np1d + 1) + interfaceIndex];
     };
-    auto yFluxR = [&](int interfaceIndex, int j) -> Eigen::VectorXd& {
-      return fluxYAlongR[j * (np1d + 1) + interfaceIndex];
+    auto sFlux = [&](int i, int interfaceIndex) -> Eigen::VectorXd& {
+      return fluxAlongS[interfaceIndex * np1d + i];
     };
-    auto xFluxS = [&](int i, int interfaceIndex) -> Eigen::VectorXd& {
-      return fluxXAlongS[interfaceIndex * np1d + i];
+    const auto rMetricNormal = [&](int node) {
+      return Eigen::Vector2d(mesh.ys()(node, element),
+                             -mesh.xs()(node, element));
     };
-    auto yFluxS = [&](int i, int interfaceIndex) -> Eigen::VectorXd& {
-      return fluxYAlongS[interfaceIndex * np1d + i];
+    const auto sMetricNormal = [&](int node) {
+      return Eigen::Vector2d(-mesh.yr()(node, element),
+                             mesh.xr()(node, element));
     };
 
     for (int j = 0; j < np1d; ++j) {
+      const int leftBoundaryNode = tensorNodeIndex(0, j, np1d);
       const Eigen::VectorXd leftBoundaryState =
-          stateAtNode(state, tensorNodeIndex(0, j, np1d), element);
-      xFluxR(0, j) = equation.fluxX(leftBoundaryState);
-      yFluxR(0, j) = equation.fluxY(leftBoundaryState);
-      validateFluxSize(xFluxR(0, j), numVars, "subcell FV r-boundary x flux");
-      validateFluxSize(yFluxR(0, j), numVars, "subcell FV r-boundary y flux");
+          stateAtNode(state, leftBoundaryNode, element);
+      rFlux(0, j) = equation.normalFlux(
+          leftBoundaryState, rMetricNormal(leftBoundaryNode));
+      validateFluxSize(rFlux(0, j), numVars,
+                       "subcell FV r-boundary flux");
 
       for (int i = 1; i < np1d; ++i) {
+        const int leftNode = tensorNodeIndex(i - 1, j, np1d);
+        const int rightNode = tensorNodeIndex(i, j, np1d);
         const Eigen::VectorXd leftState =
-            stateAtNode(state, tensorNodeIndex(i - 1, j, np1d), element);
+            stateAtNode(state, leftNode, element);
         const Eigen::VectorXd rightState =
-            stateAtNode(state, tensorNodeIndex(i, j, np1d), element);
-        xFluxR(i, j) =
-            numericalFlux.evaluate(equation, leftState, rightState, unitX);
-        yFluxR(i, j) =
-            numericalFlux.evaluate(equation, leftState, rightState, unitY);
-        validateFluxSize(xFluxR(i, j), numVars, "subcell FV r-interface x flux");
-        validateFluxSize(yFluxR(i, j), numVars, "subcell FV r-interface y flux");
+            stateAtNode(state, rightNode, element);
+        const Eigen::Vector2d metricNormal =
+            0.5 * (rMetricNormal(leftNode) + rMetricNormal(rightNode));
+        rFlux(i, j) = numericalFlux.evaluate(
+            equation, leftState, rightState, metricNormal);
+        validateFluxSize(rFlux(i, j), numVars,
+                         "subcell FV r-interface flux");
       }
 
+      const int rightBoundaryNode =
+          tensorNodeIndex(np1d - 1, j, np1d);
       const Eigen::VectorXd rightBoundaryState =
-          stateAtNode(state, tensorNodeIndex(np1d - 1, j, np1d), element);
-      xFluxR(np1d, j) = equation.fluxX(rightBoundaryState);
-      yFluxR(np1d, j) = equation.fluxY(rightBoundaryState);
-      validateFluxSize(xFluxR(np1d, j), numVars, "subcell FV r-boundary x flux");
-      validateFluxSize(yFluxR(np1d, j), numVars, "subcell FV r-boundary y flux");
+          stateAtNode(state, rightBoundaryNode, element);
+      rFlux(np1d, j) = equation.normalFlux(
+          rightBoundaryState, rMetricNormal(rightBoundaryNode));
+      validateFluxSize(rFlux(np1d, j), numVars,
+                       "subcell FV r-boundary flux");
     }
 
     for (int i = 0; i < np1d; ++i) {
+      const int bottomBoundaryNode = tensorNodeIndex(i, 0, np1d);
       const Eigen::VectorXd bottomBoundaryState =
-          stateAtNode(state, tensorNodeIndex(i, 0, np1d), element);
-      xFluxS(i, 0) = equation.fluxX(bottomBoundaryState);
-      yFluxS(i, 0) = equation.fluxY(bottomBoundaryState);
-      validateFluxSize(xFluxS(i, 0), numVars, "subcell FV s-boundary x flux");
-      validateFluxSize(yFluxS(i, 0), numVars, "subcell FV s-boundary y flux");
+          stateAtNode(state, bottomBoundaryNode, element);
+      sFlux(i, 0) = equation.normalFlux(
+          bottomBoundaryState, sMetricNormal(bottomBoundaryNode));
+      validateFluxSize(sFlux(i, 0), numVars,
+                       "subcell FV s-boundary flux");
 
       for (int j = 1; j < np1d; ++j) {
+        const int bottomNode = tensorNodeIndex(i, j - 1, np1d);
+        const int topNode = tensorNodeIndex(i, j, np1d);
         const Eigen::VectorXd bottomState =
-            stateAtNode(state, tensorNodeIndex(i, j - 1, np1d), element);
+            stateAtNode(state, bottomNode, element);
         const Eigen::VectorXd topState =
-            stateAtNode(state, tensorNodeIndex(i, j, np1d), element);
-        xFluxS(i, j) =
-            numericalFlux.evaluate(equation, bottomState, topState, unitX);
-        yFluxS(i, j) =
-            numericalFlux.evaluate(equation, bottomState, topState, unitY);
-        validateFluxSize(xFluxS(i, j), numVars, "subcell FV s-interface x flux");
-        validateFluxSize(yFluxS(i, j), numVars, "subcell FV s-interface y flux");
+            stateAtNode(state, topNode, element);
+        const Eigen::Vector2d metricNormal =
+            0.5 * (sMetricNormal(bottomNode) + sMetricNormal(topNode));
+        sFlux(i, j) = numericalFlux.evaluate(
+            equation, bottomState, topState, metricNormal);
+        validateFluxSize(sFlux(i, j), numVars,
+                         "subcell FV s-interface flux");
       }
 
+      const int topBoundaryNode =
+          tensorNodeIndex(i, np1d - 1, np1d);
       const Eigen::VectorXd topBoundaryState =
-          stateAtNode(state, tensorNodeIndex(i, np1d - 1, np1d), element);
-      xFluxS(i, np1d) = equation.fluxX(topBoundaryState);
-      yFluxS(i, np1d) = equation.fluxY(topBoundaryState);
-      validateFluxSize(xFluxS(i, np1d), numVars, "subcell FV s-boundary x flux");
-      validateFluxSize(yFluxS(i, np1d), numVars, "subcell FV s-boundary y flux");
+          stateAtNode(state, topBoundaryNode, element);
+      sFlux(i, np1d) = equation.normalFlux(
+          topBoundaryState, sMetricNormal(topBoundaryNode));
+      validateFluxSize(sFlux(i, np1d), numVars,
+                       "subcell FV s-boundary flux");
     }
 
     for (int j = 0; j < np1d; ++j) {
       for (int i = 0; i < np1d; ++i) {
         const int node = tensorNodeIndex(i, j, np1d);
-        const Eigen::VectorXd fluxXDifferenceR =
-            (xFluxR(i + 1, j) - xFluxR(i, j)) / weights1D(i);
-        const Eigen::VectorXd fluxYDifferenceR =
-            (yFluxR(i + 1, j) - yFluxR(i, j)) / weights1D(i);
-        const Eigen::VectorXd fluxXDifferenceS =
-            (xFluxS(i, j + 1) - xFluxS(i, j)) / weights1D(j);
-        const Eigen::VectorXd fluxYDifferenceS =
-            (yFluxS(i, j + 1) - yFluxS(i, j)) / weights1D(j);
+        const Eigen::VectorXd fluxDifference =
+            (rFlux(i + 1, j) - rFlux(i, j)) / weights1D(i) +
+            (sFlux(i, j + 1) - sFlux(i, j)) / weights1D(j);
+        const double jacobian = mesh.jacobians()(node, element);
 
         for (int variable = 0; variable < numVars; ++variable) {
           rhs.var(variable)(node, element) =
-              -(mesh.rx()(node, element) * fluxXDifferenceR(variable) +
-                mesh.sx()(node, element) * fluxXDifferenceS(variable) +
-                mesh.ry()(node, element) * fluxYDifferenceR(variable) +
-                mesh.sy()(node, element) * fluxYDifferenceS(variable));
+              -fluxDifference(variable) / jacobian;
         }
       }
     }
@@ -383,28 +396,56 @@ Field2D FluxDifferencingVolumeIntegral2D::computeVolumeRHS(
   for (int e = 0; e < numElements; ++e) {
     for (int i = 0; i < np; ++i) {
       const Eigen::VectorXd leftState = stateAtNode(state, i, e);
-      Eigen::VectorXd dFluxXdr = Eigen::VectorXd::Zero(numVars);
-      Eigen::VectorXd dFluxXds = Eigen::VectorXd::Zero(numVars);
-      Eigen::VectorXd dFluxYdr = Eigen::VectorXd::Zero(numVars);
-      Eigen::VectorXd dFluxYds = Eigen::VectorXd::Zero(numVars);
+      Eigen::VectorXd contravariantDivergence =
+          Eigen::VectorXd::Zero(numVars);
+
+      const Eigen::Vector2d rMetricNormalLeft(mesh.ys()(i, e),
+                                               -mesh.xs()(i, e));
+      const Eigen::Vector2d sMetricNormalLeft(-mesh.yr()(i, e),
+                                               mesh.xr()(i, e));
 
       for (int j = 0; j < np; ++j) {
         const Eigen::VectorXd rightState = stateAtNode(state, j, e);
-        const Eigen::VectorXd fluxX = volumeFlux().fluxX(equation, leftState, rightState);
-        const Eigen::VectorXd fluxY = volumeFlux().fluxY(equation, leftState, rightState);
+        const Eigen::VectorXd fluxX =
+            volumeFlux().fluxX(equation, leftState, rightState);
+        const Eigen::VectorXd fluxY =
+            volumeFlux().fluxY(equation, leftState, rightState);
         validateFluxSize(fluxX, numVars, "volume fluxX");
         validateFluxSize(fluxY, numVars, "volume fluxY");
 
-        dFluxXdr += 2.0 * Dr(i, j) * fluxX;
-        dFluxXds += 2.0 * Ds(i, j) * fluxX;
-        dFluxYdr += 2.0 * Dr(i, j) * fluxY;
-        dFluxYds += 2.0 * Ds(i, j) * fluxY;
+        // Curvilinear split-form DGSEM uses a symmetric, two-point
+        // contravariant flux. Average the scaled contravariant basis vectors
+        // J a^1 = (y_s, -x_s) and J a^2 = (-y_r, x_r) between the two volume
+        // nodes before projecting the physical two-point flux. This is the
+        // metric treatment used by Trixi's curvilinear flux-differencing
+        // kernel and is essential for the entropy argument when the discrete
+        // metric identities hold.
+        const Eigen::Vector2d rMetricNormalRight(mesh.ys()(j, e),
+                                                  -mesh.xs()(j, e));
+        const Eigen::Vector2d sMetricNormalRight(-mesh.yr()(j, e),
+                                                  mesh.xr()(j, e));
+        const Eigen::Vector2d rMetricNormal =
+            0.5 * (rMetricNormalLeft + rMetricNormalRight);
+        const Eigen::Vector2d sMetricNormal =
+            0.5 * (sMetricNormalLeft + sMetricNormalRight);
+        const Eigen::VectorXd contravariantFluxR =
+            rMetricNormal(0) * fluxX + rMetricNormal(1) * fluxY;
+        const Eigen::VectorXd contravariantFluxS =
+            sMetricNormal(0) * fluxX + sMetricNormal(1) * fluxY;
+
+        contravariantDivergence +=
+            2.0 * (Dr(i, j) * contravariantFluxR +
+                   Ds(i, j) * contravariantFluxS);
       }
 
+      const double jacobian = mesh.jacobians()(i, e);
+      if (!(jacobian > 0.0) || !std::isfinite(jacobian)) {
+        throw std::invalid_argument(
+            "FluxDifferencingVolumeIntegral2D requires positive finite "
+            "Jacobians.");
+      }
       for (int v = 0; v < numVars; ++v) {
-        rhs.var(v)(i, e) =
-            -(mesh.rx()(i, e) * dFluxXdr(v) + mesh.sx()(i, e) * dFluxXds(v) +
-              mesh.ry()(i, e) * dFluxYdr(v) + mesh.sy()(i, e) * dFluxYds(v));
+        rhs.var(v)(i, e) = -contravariantDivergence(v) / jacobian;
       }
     }
   }

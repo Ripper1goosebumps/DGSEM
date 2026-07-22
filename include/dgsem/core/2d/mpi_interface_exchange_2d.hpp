@@ -24,6 +24,10 @@ class MPIInterfaceExchangeCache2D final {
   int numLocalElements() const noexcept { return numLocalElements_; }
   int numVolumeNodes() const noexcept { return numVolumeNodes_; }
   int numFaceNodes() const noexcept { return numFaceNodes_; }
+  int numNeighbors() const noexcept {
+    return static_cast<int>(neighborRanks_.size());
+  }
+  MPI_Comm communicator() const noexcept { return communicator_; }
 
   std::vector<Eigen::MatrixXd> exchangeFaceField(
       const Field2D& localField) const;
@@ -60,6 +64,7 @@ class MPIInterfaceExchangeCache2D final {
   std::vector<int> receiveFaceCounts_;
   std::vector<int> sendFaceDisplacements_;
   std::vector<int> receiveFaceDisplacements_;
+  std::vector<int> neighborRanks_;
 };
 
 std::vector<Eigen::MatrixXd> exchangeMPIInterfaceFaceField2D(

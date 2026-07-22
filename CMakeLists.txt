@@ -11,14 +11,32 @@ option(DGSEM_ENABLE_MPI "Build DGSEM with MPI support" ON)
 option(DGSEM_ENABLE_NATIVE_ARCH
   "Enable host-specific compiler instructions such as AVX-512" OFF)
 
+set(DGSEM_EIGEN3_INCLUDE_DIR "" CACHE PATH
+  "Path to the Eigen3 include directory containing Eigen/Core")
+
 find_package(Eigen3 3.3 QUIET NO_MODULE)
 if (NOT Eigen3_FOUND)
-  if (EXISTS "/opt/homebrew/include/eigen3/Eigen/Core")
+  find_path(DGSEM_EIGEN3_INCLUDE_DIR_DETECTED
+    NAMES Eigen/Core
+    HINTS
+      "${DGSEM_EIGEN3_INCLUDE_DIR}"
+      "$ENV{EIGEN3_INCLUDE_DIR}"
+      "$ENV{EIGEN_ROOT}"
+      "$ENV{EIGEN3_ROOT}"
+    PATHS
+      /usr/include/eigen3
+      /usr/local/include/eigen3
+      /opt/homebrew/include/eigen3
+      /APP/u22/x86/include/eigen3
+  )
+  if (DGSEM_EIGEN3_INCLUDE_DIR_DETECTED)
     add_library(Eigen3::Eigen INTERFACE IMPORTED)
     set_target_properties(Eigen3::Eigen PROPERTIES
-      INTERFACE_INCLUDE_DIRECTORIES "/opt/homebrew/include/eigen3")
+      INTERFACE_INCLUDE_DIRECTORIES "${DGSEM_EIGEN3_INCLUDE_DIR_DETECTED}")
   else()
-    message(FATAL_ERROR "Eigen3 not found. Install Eigen or set CMAKE_PREFIX_PATH.")
+    message(FATAL_ERROR
+      "Eigen3 not found. Load an Eigen module, set CMAKE_PREFIX_PATH to an "
+      "Eigen install, or pass -DDGSEM_EIGEN3_INCLUDE_DIR=/path/to/eigen3.")
   endif()
 endif()
 
@@ -113,6 +131,10 @@ set(DGSEM2D_TIME_SOURCES
   src/time/2d/time_integrator_2d.cpp
 )
 
+set(DGSEM2D_STEADY_SOLVER_SOURCES
+  src/solvers/2d/lusgs_solver_2d.cpp
+)
+
 add_library(dgsem
   ${DGSEM_UTILS_SOURCES}
   ${DGSEM1D_CORE_SOURCES}
@@ -127,6 +149,7 @@ add_library(dgsem
   ${DGSEM1D_DISCRETIZATION_SOURCES}
   ${DGSEM2D_DISCRETIZATION_SOURCES}
   ${DGSEM2D_TIME_SOURCES}
+  ${DGSEM2D_STEADY_SOLVER_SOURCES}
 )
 
 target_include_directories(dgsem PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -201,10 +224,38 @@ if (DGSEM_ENABLE_MPI)
     examples/2d/euler/main_2d_euler_periodic_mpi.cpp)
   add_dgsem_example(dgsem2d_euler_isentropic_vortex_convergence_mpi
     examples/2d/euler/convergence_study_2d_euler_isentropic_vortex_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_isentropic_vortex_paper_2026_vta_convergence_mpi
+    examples/2d/euler/convergence_study_2d_euler_isentropic_vortex_paper_2026_vta_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_sinusoidal_mms_convergence_mpi
+    examples/2d/euler/convergence_study_2d_euler_sinusoidal_mms_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_primitive_mms_convergence_mpi
+    examples/2d/euler/convergence_study_2d_euler_primitive_mms_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_systems_example6_convergence_mpi
+    examples/2d/euler/convergence_study_2d_euler_systems_example6_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_systems_example7_convergence_mpi
+    examples/2d/euler/convergence_study_2d_euler_systems_example7_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_mms_convergence_mpi
+    examples/2d/navier_stokes/convergence_study_2d_navier_stokes_mms_mpi.cpp)
   add_dgsem_example(dgsem2d_euler_double_mach_reflection_mpi_example
     examples/2d/euler/main_2d_euler_double_mach_reflection_mpi.cpp)
   add_dgsem_example(dgsem2d_euler_imported_hohq_cylinder_mpi_example
     examples/2d/euler/main_2d_euler_imported_hohq_cylinder_mpi.cpp)
+  add_library(dgsem2d_euler_subsonic_cylinder_mpi_solver OBJECT
+    examples/2d/euler/subsonic_cylinder_mpi_solver.cpp)
+  target_link_libraries(dgsem2d_euler_subsonic_cylinder_mpi_solver
+    PRIVATE dgsem)
+  add_dgsem_example(dgsem2d_euler_subsonic_cylinder_annulus_mpi_example
+    examples/2d/euler/main_2d_euler_subsonic_cylinder_annulus_mpi.cpp)
+  target_sources(dgsem2d_euler_subsonic_cylinder_annulus_mpi_example PRIVATE
+    $<TARGET_OBJECTS:dgsem2d_euler_subsonic_cylinder_mpi_solver>)
+  add_dgsem_example(dgsem2d_euler_subsonic_cylinder_entropy_accuracy_mpi_example
+    examples/2d/euler/main_2d_euler_subsonic_cylinder_entropy_accuracy_mpi.cpp)
+  target_sources(dgsem2d_euler_subsonic_cylinder_entropy_accuracy_mpi_example PRIVATE
+    $<TARGET_OBJECTS:dgsem2d_euler_subsonic_cylinder_mpi_solver>)
+  add_dgsem_example(dgsem2d_euler_supersonic_vortex_annulus_mpi_example
+    examples/2d/euler/main_2d_euler_supersonic_vortex_annulus_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_naca0012_mach085_mpi_example
+    examples/2d/euler/main_2d_euler_naca0012_mach085_mpi.cpp)
   add_dgsem_example(dgsem2d_navier_stokes_periodic_mpi_example
     examples/2d/navier_stokes/main_2d_navier_stokes_periodic_mpi.cpp)
   add_dgsem_example(dgsem2d_navier_stokes_couette_mpi_example
@@ -213,6 +264,8 @@ if (DGSEM_ENABLE_MPI)
     examples/2d/navier_stokes/main_2d_navier_stokes_poiseuille_mpi.cpp)
   add_dgsem_example(dgsem2d_navier_stokes_flat_plate_mpi_example
     examples/2d/navier_stokes/main_2d_navier_stokes_flat_plate_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_vortex_street_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_vortex_street_mpi.cpp)
   add_dgsem_example(dgsem2d_navier_stokes_viscous_shock_tube_mpi_example
     examples/2d/navier_stokes/main_2d_navier_stokes_viscous_shock_tube_mpi.cpp)
 endif()

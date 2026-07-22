@@ -190,4 +190,114 @@ Eigen::VectorXd HLLCFlux2D::evaluate(const HyperbolicEquation2D& equation,
   return normalLength * (fluxPlus + speedRight * (starState - plusState));
 }
 
+Eigen::VectorXd RoeFlux2D::evaluate(const HyperbolicEquation2D& equation,
+                                    const Eigen::VectorXd& minusState,
+                                    const Eigen::VectorXd& plusState,
+                                    const Eigen::Vector2d& normal) const {
+  if (minusState.size() != equation.numVars() || plusState.size() != equation.numVars()) {
+    throw std::invalid_argument("RoeFlux2D::evaluate: state size mismatch.");
+  }
+
+  const auto* eulerEquation = dynamic_cast<const EulerEquation2D*>(&equation);
+  if (!eulerEquation) {
+    throw std::logic_error("RoeFlux2D requires EulerEquation2D.");
+  }
+
+  const double normalLength = normal.norm();
+  if (normalLength == 0.0) {
+    return Eigen::VectorXd::Zero(equation.numVars());
+  }
+
+  const Eigen::Vector2d unitNormal = normal / normalLength;
+  const Eigen::Vector2d unitTangent(-unitNormal(1), unitNormal(0));
+
+  const double densityMinus = eulerEquation->density(minusState);
+  const double densityPlus = eulerEquation->density(plusState);
+  const Eigen::Vector2d velocityMinus = eulerEquation->velocity(minusState);
+  const Eigen::Vector2d velocityPlus = eulerEquation->velocity(plusState);
+  const double pressureMinus = eulerEquation->pressure(minusState);
+  const double pressurePlus = eulerEquation->pressure(plusState);
+  const double enthalpyMinus = eulerEquation->totalEnthalpy(minusState);
+  const double enthalpyPlus = eulerEquation->totalEnthalpy(plusState);
+
+  const double densityWeightMinus = std::sqrt(densityMinus);
+  const double densityWeightPlus = std::sqrt(densityPlus);
+  const double densityWeightSum = densityWeightMinus + densityWeightPlus;
+  const double roeDensity = densityWeightMinus * densityWeightPlus;
+  const Eigen::Vector2d roeVelocity =
+      (densityWeightMinus * velocityMinus + densityWeightPlus * velocityPlus) /
+      densityWeightSum;
+  const double roeEnthalpy =
+      (densityWeightMinus * enthalpyMinus + densityWeightPlus * enthalpyPlus) /
+      densityWeightSum;
+  const double roeSpeedSquared = roeVelocity.squaredNorm();
+  const double roeSoundSpeedSquared =
+      (eulerEquation->gamma() - 1.0) * (roeEnthalpy - 0.5 * roeSpeedSquared);
+
+  if (!std::isfinite(roeSoundSpeedSquared) ||
+      roeSoundSpeedSquared <= kWaveSpeedTolerance) {
+    return hllFlux(equation, minusState, plusState, normal);
+  }
+
+  const double roeSoundSpeed = std::sqrt(roeSoundSpeedSquared);
+  const double roeNormalVelocity = roeVelocity.dot(unitNormal);
+  const double roeTangentialVelocity = roeVelocity.dot(unitTangent);
+  const double normalVelocityMinus = velocityMinus.dot(unitNormal);
+  const double normalVelocityPlus = velocityPlus.dot(unitNormal);
+  const double tangentialVelocityMinus = velocityMinus.dot(unitTangent);
+  const double tangentialVelocityPlus = velocityPlus.dot(unitTangent);
+
+  const double densityJump = densityPlus - densityMinus;
+  const double normalVelocityJump = normalVelocityPlus - normalVelocityMinus;
+  const double tangentialVelocityJump =
+      tangentialVelocityPlus - tangentialVelocityMinus;
+  const double pressureJump = pressurePlus - pressureMinus;
+
+  const double acousticMinusStrength =
+      (pressureJump - roeDensity * roeSoundSpeed * normalVelocityJump) /
+      (2.0 * roeSoundSpeedSquared);
+  const double contactStrength = densityJump - pressureJump / roeSoundSpeedSquared;
+  const double shearStrength = roeDensity * tangentialVelocityJump;
+  const double acousticPlusStrength =
+      (pressureJump + roeDensity * roeSoundSpeed * normalVelocityJump) /
+      (2.0 * roeSoundSpeedSquared);
+
+  const double absoluteAcousticMinus =
+      std::abs(roeNormalVelocity - roeSoundSpeed);
+  const double absoluteContact = std::abs(roeNormalVelocity);
+  const double absoluteAcousticPlus =
+      std::abs(roeNormalVelocity + roeSoundSpeed);
+
+  Eigen::Vector4d dissipationRotated = Eigen::Vector4d::Zero();
+  dissipationRotated +=
+      absoluteAcousticMinus * acousticMinusStrength *
+      Eigen::Vector4d(1.0, roeNormalVelocity - roeSoundSpeed,
+                      roeTangentialVelocity,
+                      roeEnthalpy - roeNormalVelocity * roeSoundSpeed);
+  dissipationRotated +=
+      absoluteContact * contactStrength *
+      Eigen::Vector4d(1.0, roeNormalVelocity, roeTangentialVelocity,
+                      0.5 * roeSpeedSquared);
+  dissipationRotated +=
+      absoluteContact * shearStrength *
+      Eigen::Vector4d(0.0, 0.0, 1.0, roeTangentialVelocity);
+  dissipationRotated +=
+      absoluteAcousticPlus * acousticPlusStrength *
+      Eigen::Vector4d(1.0, roeNormalVelocity + roeSoundSpeed,
+                      roeTangentialVelocity,
+                      roeEnthalpy + roeNormalVelocity * roeSoundSpeed);
+
+  Eigen::Vector4d dissipation = Eigen::Vector4d::Zero();
+  dissipation(EulerEquation2D::kDensityIndex) = dissipationRotated(0);
+  const Eigen::Vector2d momentumDissipation =
+      dissipationRotated(1) * unitNormal + dissipationRotated(2) * unitTangent;
+  dissipation(EulerEquation2D::kMomentumXIndex) = momentumDissipation(0);
+  dissipation(EulerEquation2D::kMomentumYIndex) = momentumDissipation(1);
+  dissipation(EulerEquation2D::kEnergyIndex) = dissipationRotated(3);
+
+  const Eigen::VectorXd fluxMinus = equation.normalFlux(minusState, unitNormal);
+  const Eigen::VectorXd fluxPlus = equation.normalFlux(plusState, unitNormal);
+  return 0.5 * normalLength * (fluxMinus + fluxPlus - dissipation);
+}
+
 }  // namespace dgsem

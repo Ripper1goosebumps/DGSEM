@@ -54,6 +54,11 @@ if (DGSEM_ENABLE_MPI)
     ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/euler_partitioned_rhs_2d.cpp
     accuracy
     4)
+
+  add_dgsem_mpi_regression_test(dgsem_test_lusgs_solver_2d_mpi
+    ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/lusgs_solver_2d_mpi.cpp
+    accuracy
+    2)
 endif()
 
 add_dgsem_regression_test(dgsem1d_test_advection_sine_accuracy
@@ -80,6 +85,10 @@ add_dgsem_regression_test(dgsem_test_euler_boundary_2d
   ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/euler_boundary_2d.cpp
   accuracy)
 
+add_dgsem_regression_test(dgsem_test_parabolic_boundary_2d
+  ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/parabolic_boundary_2d.cpp
+  accuracy)
+
 add_dgsem_regression_test(dgsem_test_hyperbolic_limiters_2d
   ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/hyperbolic_limiters_2d.cpp
   accuracy)
@@ -90,6 +99,10 @@ add_dgsem_regression_test(dgsem_test_hennemann_gassner_indicator_2d
 
 add_dgsem_regression_test(dgsem_test_time_integrator_2d
   ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/time_integrator_2d.cpp
+  accuracy)
+
+add_dgsem_regression_test(dgsem_test_lusgs_solver_2d
+  ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/2d/lusgs_solver_2d.cpp
   accuracy)
 
 add_dgsem_regression_test(dgsem1d_test_sod_positivity

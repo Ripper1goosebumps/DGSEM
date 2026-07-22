@@ -29,7 +29,7 @@ constexpr double kDefaultEndTime = 1.0;
 constexpr double kDefaultCfl = 1.0;
 constexpr double kDefaultCflParabolic = 10.0;
 constexpr int kDefaultDegree = 3;
-const std::vector<int> kDefaultMeshSizes = {10, 20, 40, 80};
+const std::vector<int> kDefaultMeshSizes = {10, 20, 40, 80, 160, 320, 640, 1280};
 
 constexpr double kDensityAmplitude = 0.25;
 constexpr double kVelocityAmplitude = 0.25;
@@ -87,12 +87,18 @@ struct ConvergenceRow {
   double maxDt = 0.0;
 };
 
+enum class ParabolicScheme {
+  kBR1,
+  kBR2,
+};
+
 struct RunConfig {
   int degree = kDefaultDegree;
   double tEnd = kDefaultEndTime;
   double cfl = kDefaultCfl;
   double cflParabolic = kDefaultCflParabolic;
   std::vector<int> meshSizes = kDefaultMeshSizes;
+  ParabolicScheme parabolicScheme = ParabolicScheme::kBR1;
 };
 
 bool startsWith(const std::string& value, const std::string& prefix) {
@@ -119,6 +125,36 @@ std::vector<int> parseMeshSizes(const std::string& value) {
   return meshSizes;
 }
 
+ParabolicScheme parseParabolicScheme(const std::string& value) {
+  if (value == "br1" || value == "BR1") {
+    return ParabolicScheme::kBR1;
+  }
+  if (value == "br2" || value == "BR2") {
+    return ParabolicScheme::kBR2;
+  }
+  throw std::invalid_argument("Parabolic scheme must be br1 or br2.");
+}
+
+std::string parabolicSchemeName(ParabolicScheme scheme) {
+  switch (scheme) {
+    case ParabolicScheme::kBR1:
+      return "BR1";
+    case ParabolicScheme::kBR2:
+      return "BR2";
+  }
+  throw std::logic_error("Unknown parabolic scheme.");
+}
+
+std::string parabolicSchemeTag(ParabolicScheme scheme) {
+  switch (scheme) {
+    case ParabolicScheme::kBR1:
+      return "br1";
+    case ParabolicScheme::kBR2:
+      return "br2";
+  }
+  throw std::logic_error("Unknown parabolic scheme.");
+}
+
 RunConfig parseRunConfig(int argc, char** argv) {
   RunConfig config;
 
@@ -136,6 +172,9 @@ RunConfig parseRunConfig(int argc, char** argv) {
     } else if (startsWith(argument, "--meshes=")) {
       config.meshSizes =
           parseMeshSizes(argument.substr(std::string("--meshes=").size()));
+    } else if (startsWith(argument, "--parabolic=")) {
+      config.parabolicScheme = parseParabolicScheme(
+          argument.substr(std::string("--parabolic=").size()));
     } else {
       throw std::invalid_argument("Unknown argument: " + argument);
     }
@@ -462,16 +501,26 @@ ErrorSummary runCase(const RunConfig& config, int numElementsPerDirection,
   auto equation = std::make_shared<dgsem::EulerEquation2D>(kGamma);
   auto surfaceFlux = std::make_shared<dgsem::RusanovFlux2D>();
   auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();
-  auto volumeFlux = std::make_shared<dgsem::EulerRanochaFlux2D>();
-  auto volumeIntegral =
-      std::make_shared<dgsem::FluxDifferencingVolumeIntegral2D>(volumeFlux);
+  auto volumeIntegral = std::make_shared<dgsem::StandardVolumeIntegral2D>();
   auto diffusion =
       std::make_shared<dgsem::CompressibleNavierStokesDiffusion2D>(
           *equation, kDynamicViscosity, kPrandtl);
 
   dgsem::DGSpatialOperator2D hyperbolic(reference, mesh, equation, surfaceFlux,
                                         boundary, volumeIntegral);
-  auto parabolic = std::make_shared<dgsem::BR1ParabolicOperator2D>(reference, mesh, diffusion);
+  std::shared_ptr<dgsem::ParabolicOperator2D> parabolic;
+  switch (config.parabolicScheme) {
+    case ParabolicScheme::kBR1:
+      parabolic =
+          std::make_shared<dgsem::BR1ParabolicOperator2D>(reference, mesh,
+                                                          diffusion);
+      break;
+    case ParabolicScheme::kBR2:
+      parabolic =
+          std::make_shared<dgsem::BR2ParabolicOperator2D>(reference, mesh,
+                                                          diffusion);
+      break;
+  }
   dgsem::DGHyperbolicParabolicOperator2D spatial(hyperbolic, parabolic);
 
   const dgsem::Field2D initialState = spatial.sample([&](double x, double y) {
@@ -556,6 +605,8 @@ int main(int argc, char** argv) {
   std::cout << "N = " << config.degree << ", tEnd = " << config.tEnd
             << ", CFL = " << config.cfl
             << ", CFL_parabolic = " << config.cflParabolic << "\n";
+  std::cout << "Parabolic: " << parabolicSchemeName(config.parabolicScheme)
+            << "\n";
   std::cout << "Boundary: periodic in x and y\n";
   std::cout << "Expected smooth order: " << (config.degree + 1) << std::endl;
 
@@ -612,9 +663,14 @@ int main(int argc, char** argv) {
   const std::filesystem::path outputDir =
       "docs/results/2d/navier_stokes/mms_convergence";
   std::filesystem::create_directories(outputDir);
-  const std::filesystem::path csvPath =
-      outputDir / ("dgsem2d_navier_stokes_mms_convergence_N" +
-                   std::to_string(config.degree) + ".csv");
+  std::string csvName = "dgsem2d_navier_stokes_mms_convergence_N" +
+                        std::to_string(config.degree) + ".csv";
+  if (config.parabolicScheme == ParabolicScheme::kBR2) {
+    csvName = "dgsem2d_navier_stokes_mms_convergence_" +
+              parabolicSchemeTag(config.parabolicScheme) + "_N" +
+              std::to_string(config.degree) + ".csv";
+  }
+  const std::filesystem::path csvPath = outputDir / csvName;
   writeCsv(csvPath, rows);
 
   std::ofstream readme(outputDir / "README.md");
@@ -623,8 +679,11 @@ int main(int argc, char** argv) {
             "`rho = 1 + 0.25 sin(phi)`, `u = 1 + 0.25 cos(phi)`, "
             "`v = 1 + 0.25 cos(phi)`, `T = 1 + 0.10 sin(phi)`, where "
             "`phi = 2 pi t - 2 pi x - 2 pi y`. The equation of state is "
-            "`p = rho T`, with `mu = 0.01` and `Pr = 1`.\n\n"
-         << "- `dgsem2d_navier_stokes_mms_convergence_N*.csv`: "
+            "`p = rho T`, with `mu = 0.01` and `Pr = 1`. The parabolic "
+            "scheme is selected with `--parabolic=br1|br2`.\n\n"
+         << "- `dgsem2d_navier_stokes_mms_convergence_N*.csv`: BR1 results.\n"
+         << "- `dgsem2d_navier_stokes_mms_convergence_br2_N*.csv`: BR2 results.\n"
+         << "Both CSV families contain "
             "primitive-variable L2/Linf errors and observed orders for the "
             "requested mesh sequence.\n";
 

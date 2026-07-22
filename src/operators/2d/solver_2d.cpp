@@ -1,5 +1,6 @@
 #include "dgsem/operators/2d/solver_2d.hpp"
 
+#include "dgsem/core/2d/mpi_interface_exchange_2d.hpp"
 #include "dgsem/core/2d/static_local_mesh_2d.hpp"
 
 #include <algorithm>
@@ -59,6 +60,15 @@ void DGSolver2D::advanceOneStepHyperbolicWithMPIInterfaceFaces(
   hyperbolicIntegrator().stepHyperbolicWithMPIInterfaceFaces(
       spatial_, state, time, dt, localMesh, hyperbolicStageHook(),
       communicator);
+}
+
+void DGSolver2D::advanceOneStepHyperbolicWithMPIInterfaceFaces(
+    Field2D& state, double time, double dt,
+    const StaticLocalMesh2D& localMesh,
+    const MPIInterfaceExchangeCache2D& exchangeCache) const {
+  hyperbolicIntegrator().stepHyperbolicWithMPIInterfaceFaces(
+      spatial_, state, time, dt, localMesh, hyperbolicStageHook(),
+      exchangeCache);
 }
 
 double DGSolver2D::estimateHyperbolicDt(const Field2D& state, double cfl) const {

@@ -184,6 +184,111 @@ Eigen::VectorXd SubsonicOutflowEulerBoundary2D::exteriorState(
                                                boundaryVelocity(1), pressure_);
 }
 
+SubsonicCharacteristicFarfieldEulerBoundary2D::
+    SubsonicCharacteristicFarfieldEulerBoundary2D(
+        EulerPrimitiveState2D freestream)
+    : freestream_(freestream) {
+  validatePrimitiveState(
+      freestream_, "SubsonicCharacteristicFarfieldEulerBoundary2D");
+}
+
+void SubsonicCharacteristicFarfieldEulerBoundary2D::validateForEquation(
+    const HyperbolicEquation2D& equation) const {
+  const auto& eulerEquation = requireEulerEquation(
+      equation, "SubsonicCharacteristicFarfieldEulerBoundary2D");
+  const Eigen::Vector2d freestreamVelocity(freestream_.velocityX,
+                                           freestream_.velocityY);
+  const double freestreamSoundSpeed =
+      std::sqrt(eulerEquation.gamma() * freestream_.pressure /
+                freestream_.density);
+  if (!std::isfinite(freestreamSoundSpeed) || freestreamSoundSpeed <= 0.0 ||
+      freestreamVelocity.norm() >= freestreamSoundSpeed) {
+    throw std::invalid_argument(
+        "SubsonicCharacteristicFarfieldEulerBoundary2D requires a "
+        "subsonic freestream state.");
+  }
+}
+
+Eigen::VectorXd
+SubsonicCharacteristicFarfieldEulerBoundary2D::exteriorState(
+    const HyperbolicEquation2D& equation,
+    const HyperbolicFaceGeometry2D& faceGeometry,
+    const Eigen::VectorXd& interiorState, double time) const {
+  (void)time;
+  const auto& eulerEquation = requireEulerEquation(
+      equation,
+      "SubsonicCharacteristicFarfieldEulerBoundary2D::exteriorState");
+  const Eigen::Vector2d normal = unitNormal(
+      faceGeometry,
+      "SubsonicCharacteristicFarfieldEulerBoundary2D::exteriorState");
+  const Eigen::Vector2d tangent = tangentFromNormal(normal);
+  const double gamma = eulerEquation.gamma();
+
+  const Eigen::Vector2d freestreamVelocity(freestream_.velocityX,
+                                           freestream_.velocityY);
+  const Eigen::Vector2d interiorVelocity =
+      eulerEquation.velocity(interiorState);
+  const double interiorDensity = eulerEquation.density(interiorState);
+  const double interiorPressure = eulerEquation.pressure(interiorState);
+  const double interiorSoundSpeed = eulerEquation.soundSpeed(interiorState);
+  const double freestreamSoundSpeed =
+      std::sqrt(gamma * freestream_.pressure / freestream_.density);
+
+  const double freestreamNormalVelocity = freestreamVelocity.dot(normal);
+  const double interiorNormalVelocity = interiorVelocity.dot(normal);
+  const double outgoingAcousticInvariant =
+      interiorNormalVelocity + 2.0 * interiorSoundSpeed / (gamma - 1.0);
+  const double incomingAcousticInvariant =
+      freestreamNormalVelocity -
+      2.0 * freestreamSoundSpeed / (gamma - 1.0);
+  const double boundaryNormalVelocity =
+      0.5 * (outgoingAcousticInvariant + incomingAcousticInvariant);
+  const double boundarySoundSpeed =
+      0.25 * (gamma - 1.0) *
+      (outgoingAcousticInvariant - incomingAcousticInvariant);
+  if (!std::isfinite(boundarySoundSpeed) || boundarySoundSpeed <= 0.0) {
+    throw std::runtime_error(
+        "SubsonicCharacteristicFarfieldEulerBoundary2D produced an invalid "
+        "boundary sound speed.");
+  }
+
+  const bool inflow = freestreamNormalVelocity < 0.0;
+  const double freestreamEntropy =
+      freestream_.pressure / std::pow(freestream_.density, gamma);
+  const double interiorEntropy =
+      interiorPressure / std::pow(interiorDensity, gamma);
+  const double boundaryEntropy =
+      inflow ? freestreamEntropy : interiorEntropy;
+  const double boundaryTangentialVelocity =
+      inflow ? freestreamVelocity.dot(tangent)
+             : interiorVelocity.dot(tangent);
+  if (!std::isfinite(boundaryEntropy) || boundaryEntropy <= 0.0) {
+    throw std::runtime_error(
+        "SubsonicCharacteristicFarfieldEulerBoundary2D produced an invalid "
+        "boundary entropy.");
+  }
+
+  const double boundaryDensity = std::pow(
+      boundarySoundSpeed * boundarySoundSpeed /
+          (gamma * boundaryEntropy),
+      1.0 / (gamma - 1.0));
+  const double boundaryPressure =
+      boundaryEntropy * std::pow(boundaryDensity, gamma);
+  if (!std::isfinite(boundaryDensity) || boundaryDensity <= 0.0 ||
+      !std::isfinite(boundaryPressure) || boundaryPressure <= 0.0) {
+    throw std::runtime_error(
+        "SubsonicCharacteristicFarfieldEulerBoundary2D produced a "
+        "non-physical boundary state.");
+  }
+
+  const Eigen::Vector2d boundaryVelocity =
+      boundaryNormalVelocity * normal +
+      boundaryTangentialVelocity * tangent;
+  return eulerEquation.primitiveToConservative(
+      boundaryDensity, boundaryVelocity(0), boundaryVelocity(1),
+      boundaryPressure);
+}
+
 void SlipWallEulerBoundary2D::validateForEquation(
     const HyperbolicEquation2D& equation) const {
   (void)requireEulerEquation(equation, "SlipWallEulerBoundary2D");

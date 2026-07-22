@@ -124,6 +124,68 @@ int main() {
   require(subsonicTopPrimitive(0) > 0.0,
           "SubsonicOutflowEulerBoundary2D should keep density positive.");
 
+  const dgsem::EulerPrimitiveState2D freestream{1.4, 0.38, 0.0, 1.0};
+  const dgsem::SubsonicCharacteristicFarfieldEulerBoundary2D
+      characteristicFarfield(freestream);
+  characteristicFarfield.validateForEquation(equation);
+  const Eigen::Vector4d freestreamState = equation.primitiveToConservative(
+      freestream.density, freestream.velocityX, freestream.velocityY,
+      freestream.pressure);
+  for (const Eigen::Vector2d& normal :
+       {Eigen::Vector2d(-1.0, 0.0), Eigen::Vector2d(1.0, 0.0),
+        Eigen::Vector2d(0.0, 1.0), Eigen::Vector2d(-0.6, 0.8)}) {
+    const Eigen::Vector4d exterior = characteristicFarfield.exteriorState(
+        equation, makeFaceGeometry("farfield", normal), freestreamState);
+    requireNear(
+        (exterior - freestreamState).norm(), 0.0, 1.0e-12,
+        "SubsonicCharacteristicFarfieldEulerBoundary2D should preserve the "
+        "freestream for every boundary-normal orientation.");
+  }
+
+  const Eigen::Vector4d perturbedFarfieldInterior =
+      equation.primitiveToConservative(1.25, 0.25, 0.07, 0.92);
+  const Eigen::Vector4d characteristicInflowState =
+      characteristicFarfield.exteriorState(
+          equation,
+          makeFaceGeometry("farfield_inflow", Eigen::Vector2d(-1.0, 0.0)),
+          perturbedFarfieldInterior);
+  const Eigen::Vector4d characteristicInflowPrimitive =
+      equation.conservativeToPrimitive(characteristicInflowState);
+  const double freestreamEntropy =
+      freestream.pressure / std::pow(freestream.density, gamma);
+  const double characteristicInflowEntropy =
+      characteristicInflowPrimitive(3) /
+      std::pow(characteristicInflowPrimitive(0), gamma);
+  requireNear(
+      characteristicInflowEntropy, freestreamEntropy, 1.0e-12,
+      "SubsonicCharacteristicFarfieldEulerBoundary2D inflow should impose "
+      "freestream entropy.");
+  requireNear(
+      characteristicInflowPrimitive(2), freestream.velocityY, 1.0e-12,
+      "SubsonicCharacteristicFarfieldEulerBoundary2D inflow should impose "
+      "freestream tangential velocity.");
+
+  const Eigen::Vector4d characteristicOutflowState =
+      characteristicFarfield.exteriorState(
+          equation,
+          makeFaceGeometry("farfield_outflow", Eigen::Vector2d(1.0, 0.0)),
+          perturbedFarfieldInterior);
+  const Eigen::Vector4d characteristicOutflowPrimitive =
+      equation.conservativeToPrimitive(characteristicOutflowState);
+  const double interiorEntropy =
+      0.92 / std::pow(1.25, gamma);
+  const double characteristicOutflowEntropy =
+      characteristicOutflowPrimitive(3) /
+      std::pow(characteristicOutflowPrimitive(0), gamma);
+  requireNear(
+      characteristicOutflowEntropy, interiorEntropy, 1.0e-12,
+      "SubsonicCharacteristicFarfieldEulerBoundary2D outflow should preserve "
+      "interior entropy.");
+  requireNear(
+      characteristicOutflowPrimitive(2), 0.07, 1.0e-12,
+      "SubsonicCharacteristicFarfieldEulerBoundary2D outflow should preserve "
+      "interior tangential velocity.");
+
   auto leftBoundary = std::make_shared<dgsem::SupersonicInflowEulerBoundary2D>(
       dgsem::EulerPrimitiveState2D{2.0, 0.0, 0.0, 1.0});
   auto rightBoundary = std::make_shared<dgsem::SupersonicOutflowEulerBoundary2D>();

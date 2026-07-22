@@ -36,15 +36,14 @@ constexpr double kReynoldsLength = 1.0e5;
 constexpr double kDynamicViscosity =
     kDensityInf * kVelocityInf * kReferenceLength / kReynoldsLength;
 constexpr double kLeadingEdgeRegularization = 0.01;
-constexpr double kEndTime = 0.02;
+constexpr double kEndTime = 25.0;
 constexpr double kCfl = 0.5;
 constexpr double kCflParabolic = 5.0;
-constexpr double kTolerance = 2.0e-9;
 constexpr int kDegree = 3;
-constexpr int kNumElementsX = 24;
-constexpr int kNumElementsPrePlate = 8;
+constexpr int kNumElementsX = 96;
+constexpr int kNumElementsPrePlate = 32;
 constexpr int kNumElementsPostPlate = kNumElementsX - kNumElementsPrePlate;
-constexpr int kNumElementsY = 16;
+constexpr int kNumElementsY = 48;
 constexpr double kXStretchPrePlatePower = 1.4;
 constexpr double kXStretchPostPlateStrength = 2.0;
 constexpr double kYStretchStrength = 5.5;
@@ -577,51 +576,6 @@ SolveStatistics reduceSolveStatistics(const SolveSummary& local,
   return global;
 }
 
-double maxDifferenceAgainstGlobal(const dgsem::Field2D& localField,
-                                  const dgsem::Field2D& globalField,
-                                  const dgsem::StaticLocalMesh2D& localMesh) {
-  double maximum = 0.0;
-  for (int localElement = 0; localElement < localMesh.numLocalElements();
-       ++localElement) {
-    const int globalElement = localMesh.globalElement(localElement);
-    for (int variable = 0; variable < localField.numVars(); ++variable) {
-      const double diff =
-          (localField.var(variable).col(localElement) -
-           globalField.var(variable).col(globalElement))
-              .cwiseAbs()
-              .maxCoeff();
-      maximum = std::max(maximum, diff);
-    }
-  }
-  return maximum;
-}
-
-SolveSummary solveWithCfl(
-    const dgsem::DGHyperbolicParabolicOperator2D& spatial,
-    const dgsem::HyperbolicParabolicTimeIntegrator2D& integrator,
-    const dgsem::Field2D& initialState, double t0, double tEnd, double cfl,
-    double cflParabolic) {
-  SolveSummary summary;
-  summary.state = initialState;
-
-  double time = t0;
-  while (time < tEnd) {
-    const double dtEstimate =
-        spatial.estimateHyperbolicParabolicDt(summary.state, cfl,
-                                              cflParabolic);
-    const double dt = std::min(dtEstimate, tEnd - time);
-    integrator.step(spatial, summary.state, time, dt);
-    summary.minDt = std::min(summary.minDt, dt);
-    summary.maxDt = std::max(summary.maxDt, dt);
-    time += dt;
-    ++summary.numSteps;
-  }
-  if (summary.numSteps == 0) {
-    summary.minDt = 0.0;
-  }
-  return summary;
-}
-
 SolveSummary solveWithGlobalCflAndMPIInterfaceFaces(
     const dgsem::DGHyperbolicParabolicOperator2D& spatial,
     const dgsem::HyperbolicParabolicTimeIntegrator2D& integrator,
@@ -755,8 +709,7 @@ void writeLocalWallCsv(
 void writeDiagnosticsCsv(const std::filesystem::path& path,
                          const Diagnostics& initial,
                          const Diagnostics& final,
-                         const SolveStatistics& solveStats,
-                         double maxSerialDifference) {
+                         const SolveStatistics& solveStats) {
   std::ofstream out(path);
   if (!out) {
     throw std::runtime_error("Cannot open MPI diagnostics CSV output file: " +
@@ -766,7 +719,7 @@ void writeDiagnosticsCsv(const std::filesystem::path& path,
   out << std::setprecision(16);
   out << "stage,mass,total_energy,kinetic_energy,min_density,max_density,"
          "min_pressure,max_pressure,min_temperature,max_temperature,max_mach,"
-         "num_steps,min_dt,max_dt,max_serial_difference\n";
+         "num_steps,min_dt,max_dt\n";
   const auto writeRow = [&](const char* stage,
                             const Diagnostics& diagnostics,
                             bool includeSolveSummary) {
@@ -778,9 +731,9 @@ void writeDiagnosticsCsv(const std::filesystem::path& path,
         << ',';
     if (includeSolveSummary) {
       out << solveStats.numSteps << ',' << solveStats.minDt << ','
-          << solveStats.maxDt << ',' << maxSerialDifference;
+          << solveStats.maxDt;
     } else {
-      out << ",,,";
+      out << ",,";
     }
     out << '\n';
   };
@@ -794,8 +747,7 @@ void writeMetadataCsv(
     const dgsem::CompressibleNavierStokesDiffusion2D& diffusion,
     int numRanks, int globalElements, int partitionedElements,
     double initialGlobalDt, const Diagnostics& initial,
-    const Diagnostics& final, const SolveStatistics& solveStats,
-    double maxSerialDifference) {
+    const Diagnostics& final, const SolveStatistics& solveStats) {
   std::ofstream out(path);
   if (!out) {
     throw std::runtime_error("Cannot open MPI metadata CSV output file: " +
@@ -813,8 +765,7 @@ void writeMetadataCsv(
          "final_total_energy,initial_kinetic_energy,final_kinetic_energy,"
          "final_min_density,final_max_density,final_min_pressure,"
          "final_max_pressure,final_min_temperature,final_max_temperature,"
-         "final_max_mach,max_serial_difference,solution_file_pattern,"
-         "wall_file_pattern\n";
+         "final_max_mach,solution_file_pattern,wall_file_pattern\n";
   out << kDegree << ',' << kNumElementsX << ',' << kNumElementsY << ','
       << kXLeft << ',' << kXRight << ',' << kYBottom << ',' << kYTop << ','
       << kGamma << ',' << kPrandtl << ',' << kMachInf << ','
@@ -832,8 +783,7 @@ void writeMetadataCsv(
       << final.kineticEnergy << ',' << final.minDensity << ','
       << final.maxDensity << ',' << final.minPressure << ','
       << final.maxPressure << ',' << final.minTemperature << ','
-      << final.maxTemperature << ',' << final.maxMach << ','
-      << maxSerialDifference
+      << final.maxTemperature << ',' << final.maxMach
       << ',' << dgsem::mpiRankFilePattern(kOutputBaseName, "solution")
       << ',' << dgsem::mpiRankFilePattern(kOutputBaseName, "wall") << '\n';
 }
@@ -856,25 +806,6 @@ int main(int argc, char** argv) {
       std::make_shared<dgsem::CompressibleNavierStokesDiffusion2D>(
           *equation, kDynamicViscosity, kPrandtl);
 
-  dgsem::DGSpatialOperator2D globalHyperbolic(
-      reference, globalMesh, equation, surfaceFlux, makeHyperbolicBoundary(),
-      volumeIntegral);
-  auto globalParabolic = std::make_shared<dgsem::BR1ParabolicOperator2D>(
-      reference, globalMesh, diffusion, makeParabolicBoundary(blasius));
-  dgsem::DGHyperbolicParabolicOperator2D globalSpatial(globalHyperbolic,
-                                                       globalParabolic);
-  dgsem::RK4HyperbolicParabolicIntegrator2D globalIntegrator;
-
-  const dgsem::Field2D globalInitial =
-      globalSpatial.sample([&](double x, double y) {
-        return conservativeFromPrimitive(
-            *equation, referencePrimitiveState(blasius, x, y));
-      });
-  const dgsem::Field2D globalFinal =
-      solveWithCfl(globalSpatial, globalIntegrator, globalInitial, 0.0,
-                   kEndTime, kCfl, kCflParabolic)
-          .state;
-
   const dgsem::StaticElementPartition2D partition(
       globalMesh->numElements(), mpi.rank(), mpi.size());
   const dgsem::StaticLocalMesh2D localMesh =
@@ -889,7 +820,6 @@ int main(int argc, char** argv) {
   MPI_Barrier(mpi.communicator());
 #endif
 
-  double localMaxDifference = 0.0;
   double localInitialDt = 0.0;
   Diagnostics localInitialDiagnostics;
   Diagnostics localFinalDiagnostics;
@@ -900,14 +830,17 @@ int main(int argc, char** argv) {
     dgsem::DGSpatialOperator2D localHyperbolic(
         reference, localMeshPtr, equation, surfaceFlux,
         makeHyperbolicBoundary(), volumeIntegral);
-    auto localParabolic = std::make_shared<dgsem::BR1ParabolicOperator2D>(
+    auto localParabolic = std::make_shared<dgsem::BR2ParabolicOperator2D>(
         reference, localMeshPtr, diffusion, makeParabolicBoundary(blasius));
     dgsem::DGHyperbolicParabolicOperator2D localSpatial(localHyperbolic,
                                                         localParabolic);
     dgsem::RK4HyperbolicParabolicIntegrator2D localIntegrator;
 
     const dgsem::Field2D localInitial =
-        dgsem::extractLocalField2D(globalInitial, localMesh);
+        localSpatial.sample([&](double x, double y) {
+          return conservativeFromPrimitive(
+              *equation, referencePrimitiveState(blasius, x, y));
+        });
     localInitialDiagnostics =
         computeLocalDiagnostics(*equation, localSpatial, localInitial);
     localInitialDt = localSpatial.estimateGlobalHyperbolicParabolicDt(
@@ -919,8 +852,6 @@ int main(int argc, char** argv) {
 
     localFinalDiagnostics =
         computeLocalDiagnostics(*equation, localSpatial, localFinal);
-    localMaxDifference =
-        maxDifferenceAgainstGlobal(localFinal, globalFinal, localMesh);
 
     const std::filesystem::path solutionCsvPath =
         dgsem::mpiRankCsvPath(kOutputDir, kOutputBaseName, "solution",
@@ -934,8 +865,6 @@ int main(int argc, char** argv) {
                       kEndTime, mpi.rank(), mpi.communicator());
   }
 
-  const double globalMaxDifference =
-      dgsem::mpiAllReduceMax(localMaxDifference, mpi.communicator());
   const double globalInitialDt =
       dgsem::mpiAllReduceMax(localInitialDt, mpi.communicator());
   const double globalLocalElements = dgsem::mpiAllReduceSum(
@@ -954,11 +883,11 @@ int main(int argc, char** argv) {
     const std::filesystem::path metadataCsvPath =
         kOutputDir / "dgsem2d_navier_stokes_flat_plate_mpi_metadata.csv";
     writeDiagnosticsCsv(diagnosticsCsvPath, initialDiagnostics,
-                        finalDiagnostics, solveStats, globalMaxDifference);
+                        finalDiagnostics, solveStats);
     writeMetadataCsv(metadataCsvPath, reference, *diffusion, mpi.size(),
                      globalMesh->numElements(), partitionedElements,
                      globalInitialDt, initialDiagnostics, finalDiagnostics,
-                     solveStats, globalMaxDifference);
+                     solveStats);
   }
 
   logger.root() << std::setprecision(16)
@@ -990,16 +919,8 @@ int main(int argc, char** argv) {
                 << " / " << finalDiagnostics.maxTemperature << '\n'
                 << "  final max Mach     : " << finalDiagnostics.maxMach
                 << '\n'
-                << "  max serial diff    : " << globalMaxDifference << '\n'
                 << "  output directory   : " << kOutputDir << '\n';
 
-  if (globalMaxDifference > kTolerance) {
-    logger.rootError()
-        << "MPI flat-plate Navier-Stokes example failed: max difference "
-        << globalMaxDifference << " exceeds " << kTolerance << ".\n";
-    return 1;
-  }
-
-  logger.root() << "  status             : passed\n";
+  logger.root() << "  status             : completed\n";
   return 0;
 }

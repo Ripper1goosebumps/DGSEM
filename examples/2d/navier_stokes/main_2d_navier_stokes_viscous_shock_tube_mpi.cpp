@@ -11,7 +11,6 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace {
 
@@ -33,9 +32,6 @@ constexpr double kDefaultEndTime = 1.0;
 constexpr double kDefaultCfl = 0.05;
 constexpr double kDefaultParabolicCfl = 0.1;
 constexpr int kDefaultProgressInterval = 1000;
-constexpr double kLimiterTvbConstant = 0.0;
-constexpr double kDensityFloor = 1.0e-10;
-constexpr double kPressureFloor = 1.0e-10;
 constexpr double kHgAlphaMax = 0.5;
 constexpr double kHgAlphaMin = 0.001;
 constexpr bool kHgAlphaSmooth = true;
@@ -161,11 +157,7 @@ makeParabolicBoundaries() {
 }
 
 std::shared_ptr<dgsem::HyperbolicStageHook2D> makeStageHook() {
-  return std::make_shared<dgsem::SequentialHyperbolicStageHook2D>(
-      std::vector<std::shared_ptr<dgsem::HyperbolicStageHook2D>>{
-          std::make_shared<dgsem::TVBMinmodLimiter2D>(kLimiterTvbConstant),
-          std::make_shared<dgsem::EulerPositivityPreservingHook2D>(
-              kDensityFloor, kPressureFloor)});
+  return std::make_shared<dgsem::NoOpHyperbolicStageHook2D>();
 }
 
 void advanceOneStepSsprk3(
@@ -328,7 +320,7 @@ int main(int argc, char** argv) {
                   << "  surface flux    : Rusanov\n"
                   << "  viscous form    : BR1\n"
                   << "  integrator      : SSPRK3\n"
-                  << "  stage limiter   : TVB(M=0) + positivity\n"
+                  << "  stage limiter   : none (HG subcell only)\n"
                   << std::flush;
   }
 #if DGSEM_USE_MPI

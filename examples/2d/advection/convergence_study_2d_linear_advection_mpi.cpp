@@ -1,5 +1,6 @@
 #include "dgsem2d.hpp"
 
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -31,8 +32,8 @@ constexpr double kYTop = 1.0;
 constexpr double kEndTime = 1.0;
 constexpr double kCfl = 0.10;
 const Eigen::Vector2d kVelocity(1.0, 1.0);
-const std::vector<int> kDegrees = {3};
-const std::vector<int> kMeshSizes = {16, 32, 64, 128};
+constexpr std::array<int, 1> kDegrees = {3};
+constexpr std::array<int, 8> kMeshSizes = {16, 32, 64, 128, 256, 512, 1024, 2048};
 
 double wrapPeriodic(double x, double left, double right) {
   const double length = right - left;
@@ -172,6 +173,10 @@ int main(int argc, char** argv) {
     int previousMeshSize = 0;
 
     for (int meshSize : kMeshSizes) {
+      if (mpi.isRoot()) {
+        std::cout << "Starting degree " << degree << ", Kx = " << meshSize
+                  << ", Ky = " << meshSize << std::endl;
+      }
       const double error = runCase(degree, meshSize, mpi);
       double observedOrder = std::numeric_limits<double>::quiet_NaN();
       if (previousMeshSize > 0) {

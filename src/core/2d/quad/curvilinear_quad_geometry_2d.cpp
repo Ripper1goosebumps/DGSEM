@@ -1,5 +1,7 @@
 #include "dgsem/core/2d/quad/curvilinear_quad_geometry_2d.hpp"
 
+#include "dgsem/core/2d/mesh_2d.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <sstream>
@@ -226,6 +228,105 @@ std::pair<Eigen::Vector2d, Eigen::Vector2d> evaluateCurve(
 
 }  // namespace
 
+void rebuildDiscreteCurvilinearMetricTerms2D(
+    ElementGeometryCache2D& geometry,
+    const OrthonormalLegendre2D& reference) {
+  const int numNodesPerElement = reference.numNodes();
+  const int numFaceNodes = reference.numFaceNodes();
+  const int numFaceRows =
+      OrthonormalLegendre2D::kNumFaces * numFaceNodes;
+  if (geometry.x.rows() != numNodesPerElement ||
+      geometry.y.rows() != numNodesPerElement ||
+      geometry.x.cols() < 1 || geometry.y.cols() != geometry.x.cols()) {
+    throw std::invalid_argument(
+        "Discrete curvilinear metrics require compatible non-empty nodal "
+        "coordinate arrays.");
+  }
+
+  const int numElements = static_cast<int>(geometry.x.cols());
+  const Eigen::MatrixXd& Dr = reference.differentiationMatrixR();
+  const Eigen::MatrixXd& Ds = reference.differentiationMatrixS();
+  const Eigen::MatrixXi& faceNodeIndices = reference.faceNodeIndices();
+
+  // Using the tensor-product DG derivative on the nodal coordinates gives
+  // J a^1 = (y_s, -x_s) and J a^2 = (-y_r, x_r). Since Dr and Ds commute,
+  // Dr(J a^1) + Ds(J a^2) vanishes discretely up to roundoff.
+  geometry.xr = Dr * geometry.x;
+  geometry.xs = Ds * geometry.x;
+  geometry.yr = Dr * geometry.y;
+  geometry.ys = Ds * geometry.y;
+  geometry.jacobian.setZero(numNodesPerElement, numElements);
+  geometry.rx.setZero(numNodesPerElement, numElements);
+  geometry.sx.setZero(numNodesPerElement, numElements);
+  geometry.ry.setZero(numNodesPerElement, numElements);
+  geometry.sy.setZero(numNodesPerElement, numElements);
+  geometry.faceNodeX.setZero(numFaceRows, numElements);
+  geometry.faceNodeY.setZero(numFaceRows, numElements);
+  geometry.faceNormalsX.setZero(numFaceRows, numElements);
+  geometry.faceNormalsY.setZero(numFaceRows, numElements);
+  geometry.faceJacobians.setZero(numFaceRows, numElements);
+
+  for (int element = 0; element < numElements; ++element) {
+    for (int node = 0; node < numNodesPerElement; ++node) {
+      const double jacobian =
+          geometry.xr(node, element) * geometry.ys(node, element) -
+          geometry.xs(node, element) * geometry.yr(node, element);
+      if (!(jacobian > 0.0) || !std::isfinite(jacobian)) {
+        std::ostringstream message;
+        message << "Discrete curvilinear metrics require positive finite "
+                   "Jacobians (element="
+                << element << ", node=" << node << ", J=" << jacobian
+                << ").";
+        throw std::invalid_argument(message.str());
+      }
+      geometry.jacobian(node, element) = jacobian;
+      geometry.rx(node, element) = geometry.ys(node, element) / jacobian;
+      geometry.sx(node, element) = -geometry.yr(node, element) / jacobian;
+      geometry.ry(node, element) = -geometry.xs(node, element) / jacobian;
+      geometry.sy(node, element) = geometry.xr(node, element) / jacobian;
+    }
+
+    for (int localFace = 0;
+         localFace < OrthonormalLegendre2D::kNumFaces; ++localFace) {
+      const bool verticalFace =
+          localFace == OrthonormalLegendre2D::kLeftFace ||
+          localFace == OrthonormalLegendre2D::kRightFace;
+      for (int localNode = 0; localNode < numFaceNodes; ++localNode) {
+        const int faceRow = localFace * numFaceNodes + localNode;
+        const int volumeNode = faceNodeIndices(localFace, localNode);
+        geometry.faceNodeX(faceRow, element) =
+            geometry.x(volumeNode, element);
+        geometry.faceNodeY(faceRow, element) =
+            geometry.y(volumeNode, element);
+        const double tangentX =
+            verticalFace ? geometry.xs(volumeNode, element)
+                         : geometry.xr(volumeNode, element);
+        const double tangentY =
+            verticalFace ? geometry.ys(volumeNode, element)
+                         : geometry.yr(volumeNode, element);
+        assignFaceNormal(localFace, tangentX, tangentY,
+                         geometry.faceNormalsX(faceRow, element),
+                         geometry.faceNormalsY(faceRow, element),
+                         geometry.faceJacobians(faceRow, element));
+      }
+    }
+  }
+}
+
+double maxDiscreteMetricIdentityResidual2D(
+    const OrthonormalLegendre2D& reference, const Mesh2D& mesh) {
+  if (mesh.numNodesPerElement() != reference.numNodes()) {
+    throw std::invalid_argument(
+        "Discrete metric identity check mesh/reference shape mismatch.");
+  }
+  const Eigen::MatrixXd& Dr = reference.differentiationMatrixR();
+  const Eigen::MatrixXd& Ds = reference.differentiationMatrixS();
+  const Eigen::MatrixXd residualX = Dr * mesh.ys() - Ds * mesh.yr();
+  const Eigen::MatrixXd residualY = -Dr * mesh.xs() + Ds * mesh.xr();
+  return std::max(residualX.cwiseAbs().maxCoeff(),
+                  residualY.cwiseAbs().maxCoeff());
+}
+
 ElementGeometryCache2D buildCurvilinearQuadGeometry2D(
     const CurvilinearQuadMeshData2D& data, const MeshTopology2D& topology,
     const OrthonormalLegendre2D& reference) {
@@ -374,6 +475,8 @@ ElementGeometryCache2D buildCurvilinearQuadGeometry2D(
       }
     }
   }
+
+  rebuildDiscreteCurvilinearMetricTerms2D(geometry, reference);
 
   return geometry;
 }

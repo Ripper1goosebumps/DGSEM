@@ -157,6 +157,9 @@ std::shared_ptr<dgsem::HyperbolicNumericalFlux2D> makeSurfaceFlux(
   if (fluxName == "HLLC") {
     return std::make_shared<dgsem::HLLCFlux2D>();
   }
+  if (fluxName == "Roe") {
+    return std::make_shared<dgsem::RoeFlux2D>();
+  }
   throw std::invalid_argument("Unsupported surface flux name: " + fluxName);
 }
 
@@ -221,7 +224,7 @@ void writeCsv(const std::filesystem::path& path,
 }  // namespace
 
 int main() {
-  const std::vector<std::string> fluxNames = {"Rusanov", "HLL", "HLLC"};
+  const std::vector<std::string> fluxNames = {"Rusanov", "HLL", "HLLC", "Roe"};
   std::vector<FluxConvergenceRow> rows;
 
   std::cout << "DGSEM 2D Euler isentropic vortex surface-flux comparison\n";

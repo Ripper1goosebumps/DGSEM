@@ -37,6 +37,7 @@
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
 #include "dgsem/operators/2d/solver_2d.hpp"
 #include "dgsem/operators/2d/volume_integral_2d.hpp"
+#include "dgsem/solvers/2d/lusgs_solver_2d.hpp"
 #include "dgsem/time/2d/time_integrator_2d.hpp"
 #include "dgsem/utils/mpi_environment.hpp"
 #include "dgsem/utils/mpi_logger.hpp"

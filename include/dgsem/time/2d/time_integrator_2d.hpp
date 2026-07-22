@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <string>
 
 #include "dgsem/core/2d/field_2d.hpp"
@@ -62,6 +63,31 @@ class HyperbolicTimeIntegrator2D : public TimeIntegrator2D {
       double dt, const StaticLocalMesh2D& localMesh,
       const HyperbolicStageHook2D& stageHook,
       MPI_Comm communicator) const = 0;
+  virtual void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
+};
+
+class RK1Integrator2D final : public HyperbolicTimeIntegrator2D {
+ public:
+  using HyperbolicTimeIntegrator2D::stepHyperbolic;
+  using HyperbolicTimeIntegrator2D::stepHyperbolicWithMPIInterfaceFaces;
+  std::string name() const override { return "RK1"; }
+  void stepHyperbolic(const DGSpatialOperator2D& spatial, Field2D& state,
+                      double time, double dt,
+                      const HyperbolicStageHook2D& stageHook) const override;
+  void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      MPI_Comm communicator) const override;
+  void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
 };
 
 class RK4Integrator2D final : public HyperbolicTimeIntegrator2D {
@@ -90,6 +116,50 @@ class SSPRK3Integrator2D final : public HyperbolicTimeIntegrator2D {
       double dt, const StaticLocalMesh2D& localMesh,
       const HyperbolicStageHook2D& stageHook,
       MPI_Comm communicator) const override;
+};
+
+class SSPRK54Integrator2D final : public HyperbolicTimeIntegrator2D {
+ public:
+  using HyperbolicTimeIntegrator2D::stepHyperbolic;
+  using HyperbolicTimeIntegrator2D::stepHyperbolicWithMPIInterfaceFaces;
+  std::string name() const override { return "SSPRK54"; }
+  void stepHyperbolic(const DGSpatialOperator2D& spatial, Field2D& state,
+                      double time, double dt,
+                      const HyperbolicStageHook2D& stageHook) const override;
+  void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      MPI_Comm communicator) const override;
+  void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
+};
+
+// Five-stage, fourth-order 2N-storage Runge--Kutta method, Solution 3 of
+// Carpenter & Kennedy (1994). The coefficients and stage ordering match
+// Trixi.jl's CarpenterKennedy2N54 implementation.
+class CarpenterKennedy2N54Integrator2D final
+    : public HyperbolicTimeIntegrator2D {
+ public:
+  using HyperbolicTimeIntegrator2D::stepHyperbolic;
+  using HyperbolicTimeIntegrator2D::stepHyperbolicWithMPIInterfaceFaces;
+  std::string name() const override { return "CarpenterKennedy2N54"; }
+  void stepHyperbolic(const DGSpatialOperator2D& spatial, Field2D& state,
+                      double time, double dt,
+                      const HyperbolicStageHook2D& stageHook) const override;
+  void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      MPI_Comm communicator) const override;
+  void stepHyperbolicWithMPIInterfaceFaces(
+      const DGSpatialOperator2D& spatial, Field2D& state, double time,
+      double dt, const StaticLocalMesh2D& localMesh,
+      const HyperbolicStageHook2D& stageHook,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const override;
 };
 
 class HyperbolicParabolicTimeIntegrator2D : public TimeIntegrator2D {
@@ -134,6 +204,55 @@ class SSPRK3HyperbolicParabolicIntegrator2D final
       const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
       double time, double dt, const StaticLocalMesh2D& localMesh,
       MPI_Comm communicator) const override;
+};
+
+struct RDPK3SpFSAL49Options2D {
+  double absoluteTolerance = 1.0e-7;
+  double relativeTolerance = 1.0e-7;
+  double minTimeStep = 1.0e-12;
+  double maxTimeStep = std::numeric_limits<double>::infinity();
+  double safetyFactor = 0.9;
+  double minFactor = 0.2;
+  double maxFactor = 5.0;
+  int maxAttempts = 20;
+};
+
+struct RDPK3SpFSAL49StepResult2D {
+  double dtAccepted = 0.0;
+  double dtNext = 0.0;
+  double errorEstimate = 0.0;
+  int attempts = 0;
+  int rhsEvaluations = 0;
+};
+
+class RDPK3SpFSAL49HyperbolicParabolicIntegrator2D final
+    : public TimeIntegrator2D {
+ public:
+  explicit RDPK3SpFSAL49HyperbolicParabolicIntegrator2D(
+      RDPK3SpFSAL49Options2D options = {});
+
+  std::string name() const override {
+    return "RDPK3SpFSAL49HyperbolicParabolic";
+  }
+
+  const RDPK3SpFSAL49Options2D& options() const noexcept {
+    return options_;
+  }
+  void reset();
+
+  RDPK3SpFSAL49StepResult2D stepAdaptive(
+      const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
+      double time, double dt);
+  RDPK3SpFSAL49StepResult2D stepAdaptiveWithMPIInterfaceFaces(
+      const DGHyperbolicParabolicOperator2D& spatial, Field2D& state,
+      double time, double dt, const StaticLocalMesh2D& localMesh,
+      MPI_Comm communicator = MPI_COMM_WORLD);
+
+ private:
+  RDPK3SpFSAL49Options2D options_;
+  Field2D fsalFirst_;
+  double fsalTime_ = 0.0;
+  bool hasFsal_ = false;
 };
 
 }  // namespace dgsem

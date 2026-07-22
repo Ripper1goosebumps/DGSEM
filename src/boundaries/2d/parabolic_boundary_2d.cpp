@@ -31,10 +31,11 @@ void validateGradientVectorSize(
 }
 
 void validateFiniteVelocity(const Eigen::Vector2d& velocity,
-                            const char* context) {
+                            const char* context,
+                            const char* velocityName = "wall velocity") {
   if (!std::isfinite(velocity(0)) || !std::isfinite(velocity(1))) {
-    throw std::invalid_argument(std::string(context) +
-                                ": wall velocity must be finite.");
+    throw std::invalid_argument(std::string(context) + ": " + velocityName +
+                                " must be finite.");
   }
 }
 
@@ -48,18 +49,43 @@ Eigen::Vector2d unitNormal(const ParabolicFaceGeometry2D& faceGeometry,
   return faceGeometry.outwardNormal / norm;
 }
 
+Eigen::Vector4d velocityDirichletGradientVariables(
+    const CompressibleNavierStokesDiffusion2D& diffusion,
+    const Eigen::VectorXd& interiorGradientVariables,
+    const Eigen::Vector2d& velocity, const char* context) {
+  validateGradientVectorSize(interiorGradientVariables, diffusion,
+                             context);
+  Eigen::Vector4d values = interiorGradientVariables;
+  values(CompressibleNavierStokesDiffusion2D::kVelocityXIndex) =
+      velocity(0);
+  values(CompressibleNavierStokesDiffusion2D::kVelocityYIndex) =
+      velocity(1);
+  return values;
+}
+
 Eigen::Vector4d wallGradientVariables(
     const CompressibleNavierStokesDiffusion2D& diffusion,
     const Eigen::VectorXd& interiorGradientVariables,
     const Eigen::Vector2d& wallVelocity) {
-  validateGradientVectorSize(interiorGradientVariables, diffusion,
-                             "wallGradientVariables");
-  Eigen::Vector4d values = interiorGradientVariables;
-  values(CompressibleNavierStokesDiffusion2D::kVelocityXIndex) =
-      wallVelocity(0);
-  values(CompressibleNavierStokesDiffusion2D::kVelocityYIndex) =
-      wallVelocity(1);
-  return values;
+  return velocityDirichletGradientVariables(
+      diffusion, interiorGradientVariables, wallVelocity,
+      "wallGradientVariables");
+}
+
+void removeNormalTemperatureGradient(
+    const CompressibleNavierStokesDiffusion2D& diffusion,
+    const ParabolicFaceGeometry2D& faceGeometry, const char* context,
+    Eigen::Vector4d& gradientX, Eigen::Vector4d& gradientY) {
+  const Eigen::Vector2d normal = unitNormal(faceGeometry, context);
+  const int temperatureIndex =
+      CompressibleNavierStokesDiffusion2D::kTemperatureIndex;
+  const double normalTemperatureGradient =
+      gradientX(temperatureIndex) * normal(0) +
+      gradientY(temperatureIndex) * normal(1);
+  gradientX(temperatureIndex) -= normalTemperatureGradient * normal(0);
+  gradientY(temperatureIndex) -= normalTemperatureGradient * normal(1);
+  validateGradientVectorSize(gradientX, diffusion, context);
+  validateGradientVectorSize(gradientY, diffusion, context);
 }
 
 }  // namespace
@@ -225,6 +251,62 @@ Eigen::VectorXd DirichletParabolicBoundary2D::normalViscousFlux(
   return diffusion.normalViscousFlux(
       gradientVariables_, interiorGradientVariablesX,
       interiorGradientVariablesY, faceGeometry.outwardNormal);
+}
+
+VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D::
+    VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D(
+        Eigen::Vector2d farfieldVelocity)
+    : farfieldVelocity_(std::move(farfieldVelocity)) {
+  validateFiniteVelocity(
+      farfieldVelocity_,
+      "VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D",
+      "farfield velocity");
+}
+
+void VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D::
+    validateForDiffusion(
+        const CompressibleNavierStokesDiffusion2D& diffusion) const {
+  (void)diffusion;
+}
+
+Eigen::VectorXd
+VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D::
+    boundaryGradientVariables(
+        const CompressibleNavierStokesDiffusion2D& diffusion,
+        const ParabolicFaceGeometry2D& faceGeometry,
+        const Eigen::VectorXd& interiorGradientVariables, double time) const {
+  (void)faceGeometry;
+  (void)time;
+  return velocityDirichletGradientVariables(
+      diffusion, interiorGradientVariables, farfieldVelocity_,
+      "VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D");
+}
+
+Eigen::VectorXd
+VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D::normalViscousFlux(
+    const CompressibleNavierStokesDiffusion2D& diffusion,
+    const ParabolicFaceGeometry2D& faceGeometry,
+    const Eigen::VectorXd& interiorGradientVariables,
+    const Eigen::VectorXd& interiorGradientVariablesX,
+    const Eigen::VectorXd& interiorGradientVariablesY, double time) const {
+  (void)time;
+  Eigen::Vector4d boundaryVariables = velocityDirichletGradientVariables(
+      diffusion, interiorGradientVariables, farfieldVelocity_,
+      "VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D");
+  Eigen::Vector4d gradientX = interiorGradientVariablesX;
+  Eigen::Vector4d gradientY = interiorGradientVariablesY;
+  validateGradientVectorSize(
+      gradientX, diffusion,
+      "VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D");
+  validateGradientVectorSize(
+      gradientY, diffusion,
+      "VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D");
+  removeNormalTemperatureGradient(
+      diffusion, faceGeometry,
+      "VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D", gradientX,
+      gradientY);
+  return diffusion.normalViscousFlux(boundaryVariables, gradientX, gradientY,
+                                     faceGeometry.outwardNormal);
 }
 
 NoSlipAdiabaticWallNavierStokesBoundary2D::

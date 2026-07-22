@@ -17,6 +17,71 @@ bool throwsInvalidArgumentForBadGamma() {
   return false;
 }
 
+long double stableLogarithmicMeanReference(long double left,
+                                           long double right) {
+  const long double f = (right - left) / (right + left);
+  const long double f2 = f * f;
+  const long double denominator =
+      2.0L + f2 * (2.0L / 3.0L +
+                   f2 * (2.0L / 5.0L + f2 * (2.0L / 7.0L)));
+  return (left + right) / denominator;
+}
+
+long double stableInverseLogarithmicMeanReference(long double left,
+                                                  long double right) {
+  const long double f = (right - left) / (right + left);
+  const long double f2 = f * f;
+  const long double numerator =
+      2.0L + f2 * (2.0L / 3.0L +
+                   f2 * (2.0L / 5.0L + f2 * (2.0L / 7.0L)));
+  return numerator / (left + right);
+}
+
+Eigen::Vector4d stableRanochaFluxXReference(
+    const dgsem::EulerEquation2D& equation,
+    const Eigen::VectorXd& leftState, const Eigen::VectorXd& rightState) {
+  const long double densityLeft = equation.density(leftState);
+  const long double densityRight = equation.density(rightState);
+  const long double velocityXLeft = equation.velocityX(leftState);
+  const long double velocityXRight = equation.velocityX(rightState);
+  const long double velocityYLeft = equation.velocityY(leftState);
+  const long double velocityYRight = equation.velocityY(rightState);
+  const long double pressureLeft = equation.pressure(leftState);
+  const long double pressureRight = equation.pressure(rightState);
+
+  const long double densityMean =
+      stableLogarithmicMeanReference(densityLeft, densityRight);
+  const long double inverseRhoOverPressureMean =
+      pressureLeft * pressureRight * stableInverseLogarithmicMeanReference(
+                                         densityLeft * pressureRight,
+                                         densityRight * pressureLeft);
+  const long double velocityXMean =
+      0.5L * (velocityXLeft + velocityXRight);
+  const long double velocityYMean =
+      0.5L * (velocityYLeft + velocityYRight);
+  const long double pressureMean =
+      0.5L * (pressureLeft + pressureRight);
+  const long double velocityProductMean =
+      0.5L * (velocityXLeft * velocityXRight +
+              velocityYLeft * velocityYRight);
+  const long double massFlux = densityMean * velocityXMean;
+
+  Eigen::Vector4d flux;
+  flux(dgsem::EulerEquation2D::kDensityIndex) =
+      static_cast<double>(massFlux);
+  flux(dgsem::EulerEquation2D::kMomentumXIndex) =
+      static_cast<double>(massFlux * velocityXMean + pressureMean);
+  flux(dgsem::EulerEquation2D::kMomentumYIndex) =
+      static_cast<double>(massFlux * velocityYMean);
+  flux(dgsem::EulerEquation2D::kEnergyIndex) = static_cast<double>(
+      massFlux *
+          (velocityProductMean +
+           inverseRhoOverPressureMean / (equation.gamma() - 1.0)) +
+      0.5L * (pressureLeft * velocityXRight +
+              pressureRight * velocityXLeft));
+  return flux;
+}
+
 }  // namespace
 
 int main() {
@@ -99,6 +164,31 @@ int main() {
                 "EulerRanochaFlux2D fluxY should be symmetric.");
   }
 
+  // In smooth-flow tails the two thermodynamic states can be almost equal.
+  // This case detects cancellation in log(y) - log(x), particularly in the
+  // inverse logarithmic mean used by the Ranocha energy flux.
+  const double nearDensityLeft = 0.987654321;
+  const double nearDensityRight = nearDensityLeft * (1.0 + 1.0e-9);
+  const double machParameter = 0.4;
+  const double nearPressureLeft =
+      std::pow(nearDensityLeft, gamma) /
+      (gamma * machParameter * machParameter);
+  const double nearPressureRight =
+      std::pow(nearDensityRight, gamma) /
+      (gamma * machParameter * machParameter);
+  const Eigen::Vector4d nearLeftState = equation.primitiveToConservative(
+      nearDensityLeft, 1.0, 1.0, nearPressureLeft);
+  const Eigen::Vector4d nearRightState = equation.primitiveToConservative(
+      nearDensityRight, 1.0, 1.0, nearPressureRight);
+  const Eigen::VectorXd computedNearFlux =
+      volumeFlux.fluxX(equation, nearLeftState, nearRightState);
+  const Eigen::Vector4d expectedNearFlux = stableRanochaFluxXReference(
+      equation, nearLeftState, nearRightState);
+  for (int v = 0; v < equation.numVars(); ++v) {
+    requireNear(computedNearFlux(v), expectedNearFlux(v), 5.0e-13,
+                "EulerRanochaFlux2D must retain accuracy for nearly equal states.");
+  }
+
   const Eigen::Vector2d unitNormal(0.6, 0.8);
   const Eigen::VectorXd normalFlux = equation.normalFlux(state, unitNormal);
   requireNear(normalFlux(dgsem::EulerEquation2D::kDensityIndex), 0.96, 1.0e-14,
@@ -124,15 +214,20 @@ int main() {
 
   const dgsem::HLLFlux2D hllFlux;
   const dgsem::HLLCFlux2D hllcFlux;
+  const dgsem::RoeFlux2D roeFlux;
   const Eigen::VectorXd scaledNormalFlux = equation.normalFlux(state, scaledNormal);
   const Eigen::VectorXd hllSameStateFlux = hllFlux.evaluate(equation, state, state, scaledNormal);
   const Eigen::VectorXd hllcSameStateFlux =
       hllcFlux.evaluate(equation, state, state, scaledNormal);
+  const Eigen::VectorXd roeSameStateFlux =
+      roeFlux.evaluate(equation, state, state, scaledNormal);
   for (int v = 0; v < equation.numVars(); ++v) {
     requireNear(hllSameStateFlux(v), scaledNormalFlux(v), 1.0e-13,
                 "HLLFlux2D should be consistent for identical states.");
     requireNear(hllcSameStateFlux(v), scaledNormalFlux(v), 1.0e-13,
                 "HLLCFlux2D should be consistent for identical states.");
+    requireNear(roeSameStateFlux(v), scaledNormalFlux(v), 1.0e-13,
+                "RoeFlux2D should be consistent for identical states.");
   }
 
   const Eigen::Vector4d leftContactState =
@@ -144,9 +239,30 @@ int main() {
       equation.normalFlux(leftContactState, xNormal);
   const Eigen::VectorXd computedContactFlux =
       hllcFlux.evaluate(equation, leftContactState, rightContactState, xNormal);
+  const Eigen::VectorXd computedRoeContactFlux =
+      roeFlux.evaluate(equation, leftContactState, rightContactState, xNormal);
   for (int v = 0; v < equation.numVars(); ++v) {
     requireNear(computedContactFlux(v), expectedContactFlux(v), 1.0e-12,
                 "HLLCFlux2D should preserve a right-moving contact discontinuity.");
+    requireNear(computedRoeContactFlux(v), expectedContactFlux(v), 1.0e-12,
+                "RoeFlux2D should preserve a right-moving contact discontinuity.");
+  }
+
+  const Eigen::Vector2d obliqueNormal(1.2, -0.5);
+  const Eigen::VectorXd roeForwardFlux =
+      roeFlux.evaluate(equation, leftState, rightState, obliqueNormal);
+  const Eigen::VectorXd roeReverseFlux =
+      roeFlux.evaluate(equation, rightState, leftState, -obliqueNormal);
+  for (int v = 0; v < equation.numVars(); ++v) {
+    requireNear(roeForwardFlux(v), -roeReverseFlux(v), 1.0e-12,
+                "RoeFlux2D should be conservative under state and normal reversal.");
+  }
+
+  const Eigen::VectorXd roeZeroNormalFlux =
+      roeFlux.evaluate(equation, leftState, rightState, Eigen::Vector2d::Zero());
+  for (int v = 0; v < equation.numVars(); ++v) {
+    requireNear(roeZeroNormalFlux(v), 0.0, 1.0e-14,
+                "RoeFlux2D should vanish for a zero normal.");
   }
 
   return 0;

@@ -5,3 +5,8 @@ docs/results/
 *.a
 *.dSYM/
 .DS_Store
+
+.matplotlib-cache/
+__pycache__/
+*.py[cod]
+tmp/

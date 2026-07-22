@@ -72,6 +72,27 @@ class SubsonicOutflowEulerBoundary2D final : public HyperbolicBoundaryCondition2
   double pressure_ = 0.0;
 };
 
+class SubsonicCharacteristicFarfieldEulerBoundary2D final
+    : public HyperbolicBoundaryCondition2D {
+ public:
+  using HyperbolicBoundaryCondition2D::exteriorState;
+
+  explicit SubsonicCharacteristicFarfieldEulerBoundary2D(
+      EulerPrimitiveState2D freestream);
+
+  std::string name() const override {
+    return "EulerSubsonicCharacteristicFarfield2D";
+  }
+  void validateForEquation(const HyperbolicEquation2D& equation) const override;
+  Eigen::VectorXd exteriorState(
+      const HyperbolicEquation2D& equation,
+      const HyperbolicFaceGeometry2D& faceGeometry,
+      const Eigen::VectorXd& interiorState, double time) const override;
+
+ private:
+  EulerPrimitiveState2D freestream_;
+};
+
 class SlipWallEulerBoundary2D final : public HyperbolicBoundaryCondition2D {
  public:
   using HyperbolicBoundaryCondition2D::exteriorState;

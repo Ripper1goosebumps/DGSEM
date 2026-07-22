@@ -150,6 +150,41 @@ class DirichletParabolicBoundary2D final : public ParabolicBoundaryCondition2D {
   Eigen::Vector4d gradientVariables_ = Eigen::Vector4d::Zero();
 };
 
+class VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D final
+    : public ParabolicBoundaryCondition2D {
+ public:
+  using ParabolicBoundaryCondition2D::boundaryGradientVariables;
+  using ParabolicBoundaryCondition2D::normalViscousFlux;
+
+  explicit VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D(
+      Eigen::Vector2d farfieldVelocity);
+
+  std::string name() const override {
+    return "VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D";
+  }
+  void validateForDiffusion(
+      const CompressibleNavierStokesDiffusion2D& diffusion) const override;
+  Eigen::VectorXd boundaryGradientVariables(
+      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const ParabolicFaceGeometry2D& faceGeometry,
+      const Eigen::VectorXd& interiorGradientVariables,
+      double time) const override;
+  Eigen::VectorXd normalViscousFlux(
+      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const ParabolicFaceGeometry2D& faceGeometry,
+      const Eigen::VectorXd& interiorGradientVariables,
+      const Eigen::VectorXd& interiorGradientVariablesX,
+      const Eigen::VectorXd& interiorGradientVariablesY,
+      double time) const override;
+
+  const Eigen::Vector2d& farfieldVelocity() const noexcept {
+    return farfieldVelocity_;
+  }
+
+ private:
+  Eigen::Vector2d farfieldVelocity_ = Eigen::Vector2d::Zero();
+};
+
 class NoSlipAdiabaticWallNavierStokesBoundary2D final
     : public ParabolicBoundaryCondition2D {
  public:

@@ -12,6 +12,7 @@
 
 namespace dgsem {
 
+class MPIInterfaceExchangeCache2D;
 class StaticLocalMesh2D;
 
 class DGSolver2D {
@@ -51,6 +52,10 @@ class DGSolver2D {
       Field2D& state, double time, double dt,
       const StaticLocalMesh2D& localMesh,
       MPI_Comm communicator = MPI_COMM_WORLD) const;
+  void advanceOneStepHyperbolicWithMPIInterfaceFaces(
+      Field2D& state, double time, double dt,
+      const StaticLocalMesh2D& localMesh,
+      const MPIInterfaceExchangeCache2D& exchangeCache) const;
   double estimateHyperbolicDt(const Field2D& state, double cfl) const;
   double estimateGlobalHyperbolicDt(
       const Field2D& state, double cfl,

@@ -443,17 +443,13 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHSFromVolume(
       const int localFace = boundaryCache.localFace;
 
       for (int localNode = 0; localNode < nfp; ++localNode) {
-        const int faceRow = localFace * nfp + localNode;
         const int interiorNode = faceNodeIndices(localFace, localNode);
         const Eigen::VectorXd minusState = stateAtNode(U, interiorNode, element);
-        const Eigen::VectorXd plusState = hyperbolicBoundary().exteriorState(
-            equation(), boundaryFaceGeometry(boundaryCache, localNode),
-            minusState, time);
-
-        const Eigen::Vector2d normal(mesh_->faceNormalsX()(faceRow, element),
-                                     mesh_->faceNormalsY()(faceRow, element));
+        const HyperbolicFaceGeometry2D faceGeometry =
+            boundaryFaceGeometry(boundaryCache, localNode);
         const Eigen::VectorXd faceNumericalFlux =
-            numericalFlux().evaluate(equation(), minusState, plusState, normal);
+            hyperbolicBoundary().numericalFlux(
+                equation(), numericalFlux(), faceGeometry, minusState, time);
 
         addFaceDelta(element, localFace, localNode, interiorNode, minusState,
                      faceNumericalFlux);

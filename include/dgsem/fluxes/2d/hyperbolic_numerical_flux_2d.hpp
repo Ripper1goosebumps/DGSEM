@@ -46,4 +46,13 @@ class HLLCFlux2D final : public HyperbolicNumericalFlux2D {
                            const Eigen::Vector2d& normal) const override;
 };
 
+class RoeFlux2D final : public HyperbolicNumericalFlux2D {
+ public:
+  std::string name() const override { return "Roe"; }
+  Eigen::VectorXd evaluate(const HyperbolicEquation2D& equation,
+                           const Eigen::VectorXd& minusState,
+                           const Eigen::VectorXd& plusState,
+                           const Eigen::Vector2d& normal) const override;
+};
+
 }  // namespace dgsem

@@ -1,6 +1,7 @@
 #include "dgsem/boundaries/2d/hyperbolic_boundary_2d.hpp"
 
 #include "dgsem/equations/2d/equation_2d.hpp"
+#include "dgsem/fluxes/2d/hyperbolic_numerical_flux_2d.hpp"
 
 #include <set>
 #include <stdexcept>
@@ -18,6 +19,17 @@ void validateNonNullBoundary(const std::shared_ptr<HyperbolicBoundaryCondition2D
 }
 
 }  // namespace
+
+Eigen::VectorXd HyperbolicBoundaryCondition2D::numericalFlux(
+    const HyperbolicEquation2D& equation,
+    const HyperbolicNumericalFlux2D& defaultNumericalFlux,
+    const HyperbolicFaceGeometry2D& faceGeometry,
+    const Eigen::VectorXd& interiorState, double time) const {
+  const Eigen::VectorXd exterior =
+      exteriorState(equation, faceGeometry, interiorState, time);
+  return defaultNumericalFlux.evaluate(
+      equation, interiorState, exterior, faceGeometry.outwardNormal);
+}
 
 HyperbolicBoundaryRegistry2D::HyperbolicBoundaryRegistry2D(
     std::initializer_list<Entry> entries) {
@@ -75,6 +87,20 @@ Eigen::VectorXd HyperbolicBoundaryRegistry2D::exteriorState(
 
   return boundaryForName(faceGeometry.boundaryName)
       .exteriorState(equation, faceGeometry, interiorState, time);
+}
+
+Eigen::VectorXd HyperbolicBoundaryRegistry2D::numericalFlux(
+    const HyperbolicEquation2D& equation,
+    const HyperbolicNumericalFlux2D& defaultNumericalFlux,
+    const HyperbolicFaceGeometry2D& faceGeometry,
+    const Eigen::VectorXd& interiorState, double time) const {
+  if (faceGeometry.boundaryName.empty()) {
+    throw std::invalid_argument("Boundary face has no boundary name.");
+  }
+
+  return boundaryForName(faceGeometry.boundaryName)
+      .numericalFlux(equation, defaultNumericalFlux, faceGeometry,
+                     interiorState, time);
 }
 
 }  // namespace dgsem

@@ -164,6 +164,27 @@ int main() {
 
   {
     const dgsem::OrthonormalLegendre2D reference(3);
+    const dgsem::CartesianQuadMesh2D mesh(
+        -0.2, 1.1, -0.4, 0.9, 3, 2, reference);
+    const dgsem::LinearAdvectionEquation2D equation(velocity);
+    dgsem::Field2D state(1, mesh.numNodesPerElement(), mesh.numElements());
+    state.var(0) =
+        (mesh.x().array().sin() + 0.3 * mesh.y().array().cos()).matrix();
+
+    const dgsem::StandardVolumeIntegral2D standard;
+    const dgsem::FluxDifferencingVolumeIntegral2D fluxDifferencing(
+        std::make_shared<dgsem::CentralVolumeFlux2D>());
+    const dgsem::Field2D standardRhs =
+        standard.computeVolumeRHS(reference, mesh, equation, state);
+    const dgsem::Field2D fluxDifferencingRhs =
+        fluxDifferencing.computeVolumeRHS(reference, mesh, equation, state);
+    require(maxAbs(fluxDifferencingRhs - standardRhs) < 1.0e-12,
+            "Central flux differencing should match the standard volume "
+            "derivative on affine elements.");
+  }
+
+  {
+    const dgsem::OrthonormalLegendre2D reference(3);
     auto mesh = std::make_shared<dgsem::CartesianQuadMesh2D>(
         0.0, 1.0, 0.0, 1.0, 6, 5, reference,
         dgsem::CartesianPeriodicFaces2D{true, true});
@@ -266,6 +287,11 @@ int main() {
   {
     const dgsem::OrthonormalLegendre2D reference(4);
     auto mesh = makeImportedHohqCylinderMesh(reference);
+    const double metricIdentityResidual =
+        dgsem::maxDiscreteMetricIdentityResidual2D(reference, *mesh);
+    require(metricIdentityResidual < 1.0e-12,
+            "Imported HOHQMesh curvilinear metrics should satisfy the "
+            "discrete metric identities.");
     auto equation = std::make_shared<dgsem::EulerEquation2D>(1.4);
     auto flux = std::make_shared<dgsem::HLLCFlux2D>();
     auto boundary = std::make_shared<dgsem::HyperbolicBoundaryRegistry2D>();

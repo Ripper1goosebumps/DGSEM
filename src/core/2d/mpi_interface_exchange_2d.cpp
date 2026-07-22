@@ -74,6 +74,49 @@ void validateInterfaceFace(const StaticMeshMPIInterfaceFace2D& face,
   }
 }
 
+void exchangeNeighborData(const std::vector<double>& sendData,
+                          std::vector<double>& receiveData,
+                          const std::vector<int>& sendCounts,
+                          const std::vector<int>& receiveCounts,
+                          const std::vector<int>& sendDisplacements,
+                          const std::vector<int>& receiveDisplacements,
+                          const std::vector<int>& neighborRanks, int stride,
+                          int tag, MPI_Comm communicator) {
+  std::vector<MPI_Request> requests;
+  requests.reserve(2 * neighborRanks.size());
+
+  for (int neighbor : neighborRanks) {
+    const int count = receiveCounts[neighbor] * stride;
+    if (count == 0) {
+      continue;
+    }
+    MPI_Request request = MPI_REQUEST_NULL;
+    checkMpiError(
+        MPI_Irecv(receiveData.data() + receiveDisplacements[neighbor] * stride,
+                  count, MPI_DOUBLE, neighbor, tag, communicator, &request),
+        "MPI_Irecv interface data");
+    requests.push_back(request);
+  }
+  for (int neighbor : neighborRanks) {
+    const int count = sendCounts[neighbor] * stride;
+    if (count == 0) {
+      continue;
+    }
+    MPI_Request request = MPI_REQUEST_NULL;
+    checkMpiError(
+        MPI_Isend(sendData.data() + sendDisplacements[neighbor] * stride,
+                  count, MPI_DOUBLE, neighbor, tag, communicator, &request),
+        "MPI_Isend interface data");
+    requests.push_back(request);
+  }
+  if (!requests.empty()) {
+    checkMpiError(
+        MPI_Waitall(static_cast<int>(requests.size()), requests.data(),
+                    MPI_STATUSES_IGNORE),
+        "MPI_Waitall interface data");
+  }
+}
+
 }  // namespace
 
 MPIInterfaceExchangeCache2D::MPIInterfaceExchangeCache2D(
@@ -149,6 +192,11 @@ MPIInterfaceExchangeCache2D::MPIInterfaceExchangeCache2D(
         expectedReceiveFaceCounts[sourceRank]) {
       throw std::invalid_argument(
           "MPI interface exchange face count mismatch.");
+    }
+    if (sourceRank != rank_ &&
+        (sendFaceCounts_[sourceRank] > 0 ||
+         receiveFaceCounts_[sourceRank] > 0)) {
+      neighborRanks_.push_back(sourceRank);
     }
   }
 
@@ -231,25 +279,12 @@ std::vector<Eigen::MatrixXd> MPIInterfaceExchangeCache2D::exchangeFaceField(
     throw std::logic_error("MPI interface state packing count mismatch.");
   }
 
-  const std::vector<int> sendDoubleCounts =
-      scaledCounts(sendFaceCounts_, faceStateStride);
-  const std::vector<int> receiveDoubleCounts =
-      scaledCounts(receiveFaceCounts_, faceStateStride);
-  const std::vector<int> sendDoubleDisplacements =
-      scaledCounts(sendFaceDisplacements_, faceStateStride);
-  const std::vector<int> receiveDoubleDisplacements =
-      scaledCounts(receiveFaceDisplacements_, faceStateStride);
-  std::vector<double> receiveData(totalCount(receiveDoubleCounts), 0.0);
-
-  checkMpiError(MPI_Alltoallv(
-                    sendData.empty() ? nullptr : sendData.data(),
-                    sendDoubleCounts.data(), sendDoubleDisplacements.data(),
-                    MPI_DOUBLE,
-                    receiveData.empty() ? nullptr : receiveData.data(),
-                    receiveDoubleCounts.data(),
-                    receiveDoubleDisplacements.data(), MPI_DOUBLE,
-                    communicator_),
-                "MPI_Alltoallv interface states");
+  std::vector<double> receiveData(
+      faceStateStride * receiveEntries_.size(), 0.0);
+  exchangeNeighborData(
+      sendData, receiveData, sendFaceCounts_, receiveFaceCounts_,
+      sendFaceDisplacements_, receiveFaceDisplacements_, neighborRanks_,
+      faceStateStride, 27001, communicator_);
 
   if (static_cast<int>(receiveData.size()) !=
       faceStateStride * static_cast<int>(receiveEntries_.size())) {
@@ -319,25 +354,12 @@ std::vector<Eigen::MatrixXd> MPIInterfaceExchangeCache2D::exchangeFaceMatrices(
         "MPI interface matrix exchange packing count mismatch.");
   }
 
-  const std::vector<int> sendDoubleCounts =
-      scaledCounts(sendFaceCounts_, faceStateStride);
-  const std::vector<int> receiveDoubleCounts =
-      scaledCounts(receiveFaceCounts_, faceStateStride);
-  const std::vector<int> sendDoubleDisplacements =
-      scaledCounts(sendFaceDisplacements_, faceStateStride);
-  const std::vector<int> receiveDoubleDisplacements =
-      scaledCounts(receiveFaceDisplacements_, faceStateStride);
-  std::vector<double> receiveData(totalCount(receiveDoubleCounts), 0.0);
-
-  checkMpiError(MPI_Alltoallv(
-                    sendData.empty() ? nullptr : sendData.data(),
-                    sendDoubleCounts.data(), sendDoubleDisplacements.data(),
-                    MPI_DOUBLE,
-                    receiveData.empty() ? nullptr : receiveData.data(),
-                    receiveDoubleCounts.data(),
-                    receiveDoubleDisplacements.data(), MPI_DOUBLE,
-                    communicator_),
-                "MPI_Alltoallv interface matrices");
+  std::vector<double> receiveData(
+      faceStateStride * receiveEntries_.size(), 0.0);
+  exchangeNeighborData(
+      sendData, receiveData, sendFaceCounts_, receiveFaceCounts_,
+      sendFaceDisplacements_, receiveFaceDisplacements_, neighborRanks_,
+      faceStateStride, 27002, communicator_);
 
   if (static_cast<int>(receiveData.size()) !=
       faceStateStride * static_cast<int>(receiveEntries_.size())) {

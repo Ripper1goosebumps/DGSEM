@@ -1,5 +1,6 @@
 #include "dgsem2d.hpp"
 
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -30,8 +31,8 @@ constexpr double kYTop = 1.0;
 constexpr double kEndTime = 1.0;
 constexpr double kCfl = 0.10;
 const Eigen::Vector2d kVelocity(1.0, 1.0);
-const std::vector<int> kDegrees = {3};
-const std::vector<int> kMeshSizes = {16, 32, 64, 128};
+constexpr std::array<int, 1> kDegrees = {3};
+constexpr std::array<int, 8> kMeshSizes = {16, 32, 64, 128, 256, 512, 1024, 2048};
 
 double wrapPeriodic(double x, double left, double right) {
   const double length = right - left;

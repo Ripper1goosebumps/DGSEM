@@ -10,6 +10,7 @@
 namespace dgsem {
 
 class HyperbolicEquation2D;
+class HyperbolicNumericalFlux2D;
 
 struct HyperbolicFaceGeometry2D {
   std::string boundaryName;
@@ -35,6 +36,11 @@ class HyperbolicBoundaryCondition2D {
   virtual Eigen::VectorXd exteriorState(
       const HyperbolicEquation2D& equation, const HyperbolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorState, double time) const = 0;
+  virtual Eigen::VectorXd numericalFlux(
+      const HyperbolicEquation2D& equation,
+      const HyperbolicNumericalFlux2D& defaultNumericalFlux,
+      const HyperbolicFaceGeometry2D& faceGeometry,
+      const Eigen::VectorXd& interiorState, double time) const;
 };
 
 class HyperbolicBoundaryRegistry2D final : public HyperbolicBoundaryCondition2D {
@@ -61,6 +67,11 @@ class HyperbolicBoundaryRegistry2D final : public HyperbolicBoundaryCondition2D 
   void validateForEquation(const HyperbolicEquation2D& equation) const override;
   Eigen::VectorXd exteriorState(
       const HyperbolicEquation2D& equation, const HyperbolicFaceGeometry2D& faceGeometry,
+      const Eigen::VectorXd& interiorState, double time) const override;
+  Eigen::VectorXd numericalFlux(
+      const HyperbolicEquation2D& equation,
+      const HyperbolicNumericalFlux2D& defaultNumericalFlux,
+      const HyperbolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorState, double time) const override;
 
  private:
