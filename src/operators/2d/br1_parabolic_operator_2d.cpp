@@ -1,10 +1,9 @@
 #include "dgsem/operators/2d/br1_parabolic_operator_2d.hpp"
 
 #include "dgsem/core/2d/mpi_interface_exchange_2d.hpp"
+#include "dgsem/operators/2d/parabolic_local_kernels_2d.hpp"
 
-#include <algorithm>
 #include <cmath>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -45,14 +44,14 @@ bool isMPIBoundaryName(const std::string& boundaryName) {
 
 BR1ParabolicOperator2D::BR1ParabolicOperator2D(
     OrthonormalLegendre2D reference, std::shared_ptr<Mesh2D> mesh,
-    std::shared_ptr<CompressibleNavierStokesDiffusion2D> diffusion)
+    std::shared_ptr<CompressibleViscousDiffusionModel2D> diffusion)
     : BR1ParabolicOperator2D(
           std::move(reference), std::move(mesh), std::move(diffusion),
           std::make_shared<ParabolicBoundaryRegistry2D>()) {}
 
 BR1ParabolicOperator2D::BR1ParabolicOperator2D(
     OrthonormalLegendre2D reference, std::shared_ptr<Mesh2D> mesh,
-    std::shared_ptr<CompressibleNavierStokesDiffusion2D> diffusion,
+    std::shared_ptr<CompressibleViscousDiffusionModel2D> diffusion,
     std::shared_ptr<ParabolicBoundaryCondition2D> parabolicBoundary)
     : reference_(std::move(reference)),
       mesh_(std::move(mesh)),
@@ -125,59 +124,16 @@ ParabolicFaceGeometry2D BR1ParabolicOperator2D::boundaryFaceGeometry(
 Field2D BR1ParabolicOperator2D::computeGradientVariables(
     const Field2D& conservativeState) const {
   validateConservativeField(conservativeState);
-
-  Field2D gradientVariables(numGradientVariables(), numNodesPerElement(),
-                            numElements());
-
-  for (int element = 0; element < numElements(); ++element) {
-    for (int node = 0; node < numNodesPerElement(); ++node) {
-      const Eigen::VectorXd conservative =
-          fieldAtNode(conservativeState, node, element);
-      const Eigen::Vector4d variables =
-          diffusion().gradientVariables(conservative);
-      for (int v = 0; v < numGradientVariables(); ++v) {
-        gradientVariables.var(v)(node, element) = variables(v);
-      }
-    }
-  }
-
-  return gradientVariables;
+  return computeNavierStokesGradientVariables2D(
+      diffusion(), conservativeState);
 }
 
 double BR1ParabolicOperator2D::estimateParabolicDt(
     const Field2D& conservativeState, double cflParabolic) const {
   validateConservativeField(conservativeState);
-  if (cflParabolic <= 0.0) {
-    throw std::invalid_argument(
-        "BR1ParabolicOperator2D::estimateParabolicDt requires cfl > 0.");
-  }
-
-  const double n = static_cast<double>(reference_.degree() + 1);
-  const double spectralScale = n * n * n * n;
-  double maxDiffusiveScale = 0.0;
-
-  for (int element = 0; element < numElements(); ++element) {
-    for (int node = 0; node < numNodesPerElement(); ++node) {
-      const Eigen::VectorXd conservative =
-          fieldAtNode(conservativeState, node, element);
-      const double diffusivity = diffusion().maxDiffusivity(conservative);
-      const double rMetricSquared =
-          mesh_->rx()(node, element) * mesh_->rx()(node, element) +
-          mesh_->ry()(node, element) * mesh_->ry()(node, element);
-      const double sMetricSquared =
-          mesh_->sx()(node, element) * mesh_->sx()(node, element) +
-          mesh_->sy()(node, element) * mesh_->sy()(node, element);
-      const double diffusiveScale =
-          0.25 * diffusivity * (rMetricSquared + sMetricSquared);
-      maxDiffusiveScale = std::max(maxDiffusiveScale, diffusiveScale);
-    }
-  }
-
-  if (maxDiffusiveScale == 0.0) {
-    return std::numeric_limits<double>::infinity();
-  }
-
-  return cflParabolic / (spectralScale * maxDiffusiveScale);
+  return estimateParabolicDt2D(
+      reference(), diffusion(), conservativeState, mesh(),
+      cflParabolic);
 }
 
 ParabolicGradient2D BR1ParabolicOperator2D::computeGradient(
@@ -237,29 +193,16 @@ ParabolicGradient2D BR1ParabolicOperator2D::computeGradientFromVariables(
   validateGradientVariableField(gradientVariables);
 
   const int numGradientVars = numGradientVariables();
-  const int np = numNodesPerElement();
   const int nfp = numFaceNodes();
   const int K = numElements();
   const int faceRows = OrthonormalLegendre2D::kNumFaces * nfp;
 
-  const Eigen::MatrixXd& Dr = reference_.differentiationMatrixR();
-  const Eigen::MatrixXd& Ds = reference_.differentiationMatrixS();
   const Eigen::MatrixXd& LIFT = reference_.liftMatrix();
   const Eigen::MatrixXi& faceNodeIndices = reference_.faceNodeIndices();
 
-  ParabolicGradient2D gradient(numGradientVars, np, K);
-  for (int v = 0; v < numGradientVars; ++v) {
-    const Eigen::MatrixXd dWdr = Dr * gradientVariables.var(v);
-    const Eigen::MatrixXd dWds = Ds * gradientVariables.var(v);
-    gradient.dWdx().var(v) =
-        (mesh_->rx().array() * dWdr.array() +
-         mesh_->sx().array() * dWds.array())
-            .matrix();
-    gradient.dWdy().var(v) =
-        (mesh_->ry().array() * dWdr.array() +
-         mesh_->sy().array() * dWds.array())
-            .matrix();
-  }
+  ParabolicGradient2D gradient =
+      computeBR1VolumeGradient2D(
+          reference(), gradientVariables, mesh());
 
   std::vector<Eigen::MatrixXd> faceDeltasX;
   std::vector<Eigen::MatrixXd> faceDeltasY;
@@ -361,29 +304,16 @@ BR1ParabolicOperator2D::computeGradientFromVariablesWithMPIInterfaceFaces(
   }
 
   const int numGradientVars = numGradientVariables();
-  const int np = numNodesPerElement();
   const int nfp = numFaceNodes();
   const int K = numElements();
   const int faceRows = OrthonormalLegendre2D::kNumFaces * nfp;
 
-  const Eigen::MatrixXd& Dr = reference_.differentiationMatrixR();
-  const Eigen::MatrixXd& Ds = reference_.differentiationMatrixS();
   const Eigen::MatrixXd& LIFT = reference_.liftMatrix();
   const Eigen::MatrixXi& faceNodeIndices = reference_.faceNodeIndices();
 
-  ParabolicGradient2D gradient(numGradientVars, np, K);
-  for (int v = 0; v < numGradientVars; ++v) {
-    const Eigen::MatrixXd dWdr = Dr * gradientVariables.var(v);
-    const Eigen::MatrixXd dWds = Ds * gradientVariables.var(v);
-    gradient.dWdx().var(v) =
-        (mesh_->rx().array() * dWdr.array() +
-         mesh_->sx().array() * dWds.array())
-            .matrix();
-    gradient.dWdy().var(v) =
-        (mesh_->ry().array() * dWdr.array() +
-         mesh_->sy().array() * dWds.array())
-            .matrix();
-  }
+  ParabolicGradient2D gradient =
+      computeBR1VolumeGradient2D(
+          reference(), gradientVariables, mesh());
 
   std::vector<Eigen::MatrixXd> faceDeltasX;
   std::vector<Eigen::MatrixXd> faceDeltasY;
@@ -521,59 +451,18 @@ Field2D BR1ParabolicOperator2D::computeParabolicRHS(
       computeGradientFromVariables(gradientVariables, time);
 
   const int numVars = numVariables();
-  const int np = numNodesPerElement();
   const int nfp = numFaceNodes();
   const int K = numElements();
   const int faceRows = OrthonormalLegendre2D::kNumFaces * nfp;
 
-  const Eigen::MatrixXd& Dr = reference_.differentiationMatrixR();
-  const Eigen::MatrixXd& Ds = reference_.differentiationMatrixS();
   const Eigen::MatrixXd& LIFT = reference_.liftMatrix();
   const Eigen::MatrixXi& faceNodeIndices = reference_.faceNodeIndices();
 
-  std::vector<Eigen::MatrixXd> fluxXValues;
-  std::vector<Eigen::MatrixXd> fluxYValues;
-  fluxXValues.reserve(numVars);
-  fluxYValues.reserve(numVars);
-  for (int v = 0; v < numVars; ++v) {
-    fluxXValues.emplace_back(np, K);
-    fluxYValues.emplace_back(np, K);
-  }
-
-  for (int element = 0; element < K; ++element) {
-    for (int node = 0; node < np; ++node) {
-      const Eigen::VectorXd variables =
-          fieldAtNode(gradientVariables, node, element);
-      const Eigen::VectorXd dWdx = fieldAtNode(gradient.dWdx(), node, element);
-      const Eigen::VectorXd dWdy = fieldAtNode(gradient.dWdy(), node, element);
-      const Eigen::VectorXd fluxX =
-          diffusion().viscousFluxX(variables, dWdx, dWdy);
-      const Eigen::VectorXd fluxY =
-          diffusion().viscousFluxY(variables, dWdx, dWdy);
-      validateFluxSize(fluxX, numVars,
-                       "BR1ParabolicOperator2D::computeParabolicRHS fluxX");
-      validateFluxSize(fluxY, numVars,
-                       "BR1ParabolicOperator2D::computeParabolicRHS fluxY");
-      for (int v = 0; v < numVars; ++v) {
-        fluxXValues[v](node, element) = fluxX(v);
-        fluxYValues[v](node, element) = fluxY(v);
-      }
-    }
-  }
-
-  Field2D rhs(numVars, np, K);
-  for (int v = 0; v < numVars; ++v) {
-    const Eigen::MatrixXd dFluxXdr = Dr * fluxXValues[v];
-    const Eigen::MatrixXd dFluxXds = Ds * fluxXValues[v];
-    const Eigen::MatrixXd dFluxYdr = Dr * fluxYValues[v];
-    const Eigen::MatrixXd dFluxYds = Ds * fluxYValues[v];
-    rhs.var(v) =
-        (mesh_->rx().array() * dFluxXdr.array() +
-         mesh_->sx().array() * dFluxXds.array() +
-         mesh_->ry().array() * dFluxYdr.array() +
-         mesh_->sy().array() * dFluxYds.array())
-            .matrix();
-  }
+  const ViscousFluxField2D viscousFluxes =
+      computeNavierStokesViscousFluxes2D(
+          diffusion(), gradientVariables, gradient);
+  Field2D rhs = computeViscousVolumeDivergence2D(
+      reference(), viscousFluxes, mesh());
 
   std::vector<Eigen::MatrixXd> faceFluxDeltas;
   faceFluxDeltas.reserve(numVars);
@@ -743,61 +632,18 @@ Field2D BR1ParabolicOperator2D::computeParabolicRHSWithMPIInterfaceFaces(
 
   const int numVars = numVariables();
   const int numGradientVars = numGradientVariables();
-  const int np = numNodesPerElement();
   const int nfp = numFaceNodes();
   const int K = numElements();
   const int faceRows = OrthonormalLegendre2D::kNumFaces * nfp;
 
-  const Eigen::MatrixXd& Dr = reference_.differentiationMatrixR();
-  const Eigen::MatrixXd& Ds = reference_.differentiationMatrixS();
   const Eigen::MatrixXd& LIFT = reference_.liftMatrix();
   const Eigen::MatrixXi& faceNodeIndices = reference_.faceNodeIndices();
 
-  std::vector<Eigen::MatrixXd> fluxXValues;
-  std::vector<Eigen::MatrixXd> fluxYValues;
-  fluxXValues.reserve(numVars);
-  fluxYValues.reserve(numVars);
-  for (int v = 0; v < numVars; ++v) {
-    fluxXValues.emplace_back(np, K);
-    fluxYValues.emplace_back(np, K);
-  }
-
-  for (int element = 0; element < K; ++element) {
-    for (int node = 0; node < np; ++node) {
-      const Eigen::VectorXd variables =
-          fieldAtNode(gradientVariables, node, element);
-      const Eigen::VectorXd dWdx = fieldAtNode(gradient.dWdx(), node, element);
-      const Eigen::VectorXd dWdy = fieldAtNode(gradient.dWdy(), node, element);
-      const Eigen::VectorXd fluxX =
-          diffusion().viscousFluxX(variables, dWdx, dWdy);
-      const Eigen::VectorXd fluxY =
-          diffusion().viscousFluxY(variables, dWdx, dWdy);
-      validateFluxSize(
-          fluxX, numVars,
-          "BR1ParabolicOperator2D::computeParabolicRHSWithMPIInterfaceFaces fluxX");
-      validateFluxSize(
-          fluxY, numVars,
-          "BR1ParabolicOperator2D::computeParabolicRHSWithMPIInterfaceFaces fluxY");
-      for (int v = 0; v < numVars; ++v) {
-        fluxXValues[v](node, element) = fluxX(v);
-        fluxYValues[v](node, element) = fluxY(v);
-      }
-    }
-  }
-
-  Field2D rhs(numVars, np, K);
-  for (int v = 0; v < numVars; ++v) {
-    const Eigen::MatrixXd dFluxXdr = Dr * fluxXValues[v];
-    const Eigen::MatrixXd dFluxXds = Ds * fluxXValues[v];
-    const Eigen::MatrixXd dFluxYdr = Dr * fluxYValues[v];
-    const Eigen::MatrixXd dFluxYds = Ds * fluxYValues[v];
-    rhs.var(v) =
-        (mesh_->rx().array() * dFluxXdr.array() +
-         mesh_->sx().array() * dFluxXds.array() +
-         mesh_->ry().array() * dFluxYdr.array() +
-         mesh_->sy().array() * dFluxYds.array())
-            .matrix();
-  }
+  const ViscousFluxField2D viscousFluxes =
+      computeNavierStokesViscousFluxes2D(
+          diffusion(), gradientVariables, gradient);
+  Field2D rhs = computeViscousVolumeDivergence2D(
+      reference(), viscousFluxes, mesh());
 
   std::vector<Eigen::MatrixXd> faceFluxDeltas;
   faceFluxDeltas.reserve(numVars);

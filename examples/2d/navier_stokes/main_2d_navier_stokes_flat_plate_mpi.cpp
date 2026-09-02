@@ -339,13 +339,13 @@ class PrimitiveFunctionParabolicBoundary2D final
   }
 
   void validateForDiffusion(
-      const dgsem::CompressibleNavierStokesDiffusion2D& diffusion)
+      const dgsem::CompressibleViscousDiffusionModel2D& diffusion)
       const override {
     (void)diffusion;
   }
 
   Eigen::VectorXd boundaryGradientVariables(
-      const dgsem::CompressibleNavierStokesDiffusion2D& diffusion,
+      const dgsem::CompressibleViscousDiffusionModel2D& diffusion,
       const dgsem::ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       double time) const override {
@@ -373,7 +373,7 @@ class PrimitiveFunctionParabolicBoundary2D final
   }
 
   Eigen::VectorXd normalViscousFlux(
-      const dgsem::CompressibleNavierStokesDiffusion2D& diffusion,
+      const dgsem::CompressibleViscousDiffusionModel2D& diffusion,
       const dgsem::ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,
@@ -399,13 +399,13 @@ class SymmetryParabolicBoundary2D final
   std::string name() const override { return "SymmetryParabolicBoundary2D"; }
 
   void validateForDiffusion(
-      const dgsem::CompressibleNavierStokesDiffusion2D& diffusion)
+      const dgsem::CompressibleViscousDiffusionModel2D& diffusion)
       const override {
     (void)diffusion;
   }
 
   Eigen::VectorXd boundaryGradientVariables(
-      const dgsem::CompressibleNavierStokesDiffusion2D& diffusion,
+      const dgsem::CompressibleViscousDiffusionModel2D& diffusion,
       const dgsem::ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       double time) const override {
@@ -418,7 +418,7 @@ class SymmetryParabolicBoundary2D final
   }
 
   Eigen::VectorXd normalViscousFlux(
-      const dgsem::CompressibleNavierStokesDiffusion2D& diffusion,
+      const dgsem::CompressibleViscousDiffusionModel2D& diffusion,
       const dgsem::ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,

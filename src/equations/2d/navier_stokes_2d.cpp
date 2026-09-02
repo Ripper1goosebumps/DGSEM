@@ -1,6 +1,8 @@
 #include "dgsem/equations/2d/navier_stokes_2d.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -44,7 +46,7 @@ double CompressibleNavierStokesDiffusion2D::temperature(
          eulerEquation_.density(conservativeState);
 }
 
-Eigen::Vector4d CompressibleNavierStokesDiffusion2D::gradientVariables(
+Eigen::VectorXd CompressibleNavierStokesDiffusion2D::gradientVariables(
     const Eigen::VectorXd& conservativeState) const {
   Eigen::Vector4d variables = Eigen::Vector4d::Zero();
   variables(kDensityIndex) = eulerEquation_.density(conservativeState);
@@ -54,7 +56,7 @@ Eigen::Vector4d CompressibleNavierStokesDiffusion2D::gradientVariables(
   return variables;
 }
 
-Eigen::Vector4d CompressibleNavierStokesDiffusion2D::viscousFluxX(
+Eigen::VectorXd CompressibleNavierStokesDiffusion2D::viscousFluxX(
     const Eigen::VectorXd& gradientVariables,
     const Eigen::VectorXd& gradientVariablesX,
     const Eigen::VectorXd& gradientVariablesY) const {
@@ -87,7 +89,7 @@ Eigen::Vector4d CompressibleNavierStokesDiffusion2D::viscousFluxX(
   return flux;
 }
 
-Eigen::Vector4d CompressibleNavierStokesDiffusion2D::viscousFluxY(
+Eigen::VectorXd CompressibleNavierStokesDiffusion2D::viscousFluxY(
     const Eigen::VectorXd& gradientVariables,
     const Eigen::VectorXd& gradientVariablesX,
     const Eigen::VectorXd& gradientVariablesY) const {
@@ -120,7 +122,7 @@ Eigen::Vector4d CompressibleNavierStokesDiffusion2D::viscousFluxY(
   return flux;
 }
 
-Eigen::Vector4d CompressibleNavierStokesDiffusion2D::normalViscousFlux(
+Eigen::VectorXd CompressibleNavierStokesDiffusion2D::normalViscousFlux(
     const Eigen::VectorXd& gradientVariables,
     const Eigen::VectorXd& gradientVariablesX,
     const Eigen::VectorXd& gradientVariablesY,
@@ -136,6 +138,21 @@ Eigen::Vector4d CompressibleNavierStokesDiffusion2D::normalViscousFlux(
 double CompressibleNavierStokesDiffusion2D::maxDiffusivity(
     const Eigen::VectorXd& conservativeState) const {
   return maxDiffusivityFactor_ / eulerEquation_.density(conservativeState);
+}
+
+void CompressibleNavierStokesDiffusion2D::validateForEquation(
+    const HyperbolicEquation2D& equation) const {
+  const auto* euler = dynamic_cast<const EulerEquation2D*>(&equation);
+  if (euler == nullptr || euler->numVars() != numVars()) {
+    throw std::invalid_argument(
+        "CompressibleNavierStokesDiffusion2D requires EulerEquation2D.");
+  }
+  const double scale = std::max(1.0, std::abs(gamma()));
+  if (std::abs(euler->gamma() - gamma()) >
+      16.0 * std::numeric_limits<double>::epsilon() * scale) {
+    throw std::invalid_argument(
+        "CompressibleNavierStokesDiffusion2D gamma mismatch.");
+  }
 }
 
 }  // namespace dgsem

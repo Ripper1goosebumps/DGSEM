@@ -1,0 +1,4 @@
+radius,geometry_degree,nodes,faces,elements,curved_faces,hohq_min_signed_area,hohq_min_jacobian,hohq_min_angle_deg,hohq_max_angle_deg,dgsem_min_jacobian
+75,3,2847,5632,2785,124,3.3359e-4,1.3434e-4,37.82515733,140.57178781,3.32091e-5
+100,3,3101,6128,3027,148,3.3359e-4,1.3434e-4,37.82514011,138.38690654,3.32091e-5
+150,3,3822,7544,3722,200,3.3359e-4,1.3434e-4,37.82514042,138.38690891,3.32091e-5

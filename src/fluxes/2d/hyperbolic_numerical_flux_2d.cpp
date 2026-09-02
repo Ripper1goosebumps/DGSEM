@@ -91,17 +91,45 @@ bool tryHllcStarState(const EulerEquation2D& equation, const Eigen::VectorXd& st
 
 }  // namespace
 
+std::string RusanovFlux2D::name() const {
+  if (waveSpeedEstimate_ ==
+      RusanovWaveSpeedEstimate2D::kEulerNaive) {
+    return "RusanovEulerNaive";
+  }
+  return "Rusanov";
+}
+
 Eigen::VectorXd RusanovFlux2D::evaluate(const HyperbolicEquation2D& equation,
                                         const Eigen::VectorXd& minusState,
                                         const Eigen::VectorXd& plusState,
                                         const Eigen::Vector2d& normal) const {
   const Eigen::VectorXd minusFlux = equation.normalFlux(minusState, normal);
   const Eigen::VectorXd plusFlux = equation.normalFlux(plusState, normal);
-  const auto [lambdaMinus, lambdaPlus] =
-      equation.waveSpeedBounds(minusState, plusState, normal);
-  const double lambda = std::max(std::abs(lambdaMinus), std::abs(lambdaPlus));
+  double lambda = 0.0;
+  if (waveSpeedEstimate_ ==
+      RusanovWaveSpeedEstimate2D::kEulerNaive) {
+    const auto* euler =
+        dynamic_cast<const EulerEquation2D*>(&equation);
+    if (euler == nullptr) {
+      throw std::invalid_argument(
+          "Euler-naive Rusanov wave speed requires EulerEquation2D.");
+    }
+    const double normalLength = normal.norm();
+    const double maximumNormalVelocity = std::max(
+        std::abs(euler->normalVelocity(minusState, normal)),
+        std::abs(euler->normalVelocity(plusState, normal)));
+    const double maximumSoundSpeed = std::max(
+        euler->soundSpeed(minusState), euler->soundSpeed(plusState));
+    lambda =
+        maximumNormalVelocity + normalLength * maximumSoundSpeed;
+  } else {
+    const auto [lambdaMinus, lambdaPlus] =
+        equation.waveSpeedBounds(minusState, plusState, normal);
+    lambda = std::max(std::abs(lambdaMinus), std::abs(lambdaPlus));
+  }
 
-  return 0.5 * (minusFlux + plusFlux) - 0.5 * lambda * (plusState - minusState);
+  return 0.5 * (minusFlux + plusFlux) -
+         0.5 * lambda * (plusState - minusState);
 }
 
 Eigen::VectorXd HLLFlux2D::evaluate(const HyperbolicEquation2D& equation,

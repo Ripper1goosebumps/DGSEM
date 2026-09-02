@@ -22,10 +22,10 @@ namespace {
 // 4_Verification/4_1_Convergence/4_1_1_IsentropicVortex.
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kGamma = 1.4;
-constexpr double kXLeft = -10.0;
-constexpr double kXRight = 10.0;
-constexpr double kYBottom = -10.0;
-constexpr double kYTop = 10.0;
+constexpr double kXLeft = -5.0;
+constexpr double kXRight = 5.0;
+constexpr double kYBottom = -5.0;
+constexpr double kYTop = 5.0;
 constexpr double kCenterX0 = 0.0;
 constexpr double kCenterY0 = 0.0;
 constexpr double kVortexStrength = 13.5;
@@ -33,7 +33,7 @@ constexpr double kVortexRadius = 1.5;
 constexpr double kMachParameter = 0.4;
 constexpr double kVelocityXBackground = 1.0;
 constexpr double kVelocityYBackground = 1.0;
-constexpr double kEndTime = 20.0;
+constexpr double kEndTime = 10.0;
 constexpr double kCfl = 2.0;
 constexpr int kDegree = 3;
 constexpr int kTrixiAnalysisDegree = 2 * kDegree;
@@ -257,8 +257,8 @@ std::pair<double, double> paperReferenceErrors(VolumeForm form,
 }
 
 PrimitiveState exactPrimitiveState(double x, double y, double timeValue) {
-  // The Julia elixir explicitly resets the exact solution to t = 0 at the
-  // end of one complete traversal of the periodic domain.
+  // Reset the exact solution to t = 0 after an integer number of complete
+  // traversals of the periodic domain.
   if (timeValue == kEndTime) {
     timeValue = 0.0;
   }
@@ -683,7 +683,7 @@ int main(int argc, char** argv) {
         << "gamma = " << kGamma << ", S = " << kVortexStrength
         << ", R = " << kVortexRadius << ", M = " << kMachParameter
         << ", v_inf = (" << kVelocityXBackground << ", "
-        << kVelocityYBackground << "), domain = [-10,10]^2, tEnd = "
+        << kVelocityYBackground << "), domain = [-5,5]^2, tEnd = "
         << kEndTime << "\n"
         << "Run mode     : "
         << (fdFineOnly ? "FD stable-log-mean verification\n"

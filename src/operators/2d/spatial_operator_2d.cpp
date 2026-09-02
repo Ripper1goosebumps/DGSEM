@@ -1,6 +1,7 @@
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
 
 #include "dgsem/core/2d/mpi_interface_exchange_2d.hpp"
+#include "dgsem/equations/2d/nonconservative_equation_2d.hpp"
 #include "dgsem/utils/mpi_environment.hpp"
 
 #include <algorithm>
@@ -305,6 +306,8 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHSWithMPIInterfaceFaces(
   for (int v = 0; v < numVariables(); ++v) {
     faceFluxDeltas.emplace_back(Eigen::MatrixXd::Zero(faceRows, K));
   }
+  const auto* nonconservativeEquation =
+      dynamic_cast<const NonconservativeEquation2D*>(&equation());
 
   for (int interfaceIndex = 0;
        interfaceIndex < static_cast<int>(localMesh.mpiInterfaceFaces().size());
@@ -340,6 +343,19 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHSWithMPIInterfaceFaces(
       for (int v = 0; v < numVariables(); ++v) {
         faceFluxDeltas[v](faceRow, element) =
             (interfaceFlux(v) - interiorNormalFlux(v)) * liftScale;
+      }
+      if (nonconservativeEquation != nullptr) {
+        const Eigen::VectorXd fluctuation =
+            nonconservativeEquation->nonconservativeInterfaceFluctuation(
+                minusState, plusState, normal);
+        if (fluctuation.size() != numVariables()) {
+          throw std::logic_error(
+              "Static MPI nonconservative fluctuation size mismatch.");
+        }
+        for (int v = 0; v < numVariables(); ++v) {
+          faceFluxDeltas[v](faceRow, element) +=
+              fluctuation(v) * liftScale;
+        }
       }
     }
   }
@@ -383,6 +399,8 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHSFromVolume(
   for (int v = 0; v < numVariables(); ++v) {
     faceFluxDeltas.emplace_back(Eigen::MatrixXd::Zero(faceRows, K));
   }
+  const auto* nonconservativeEquation =
+      dynamic_cast<const NonconservativeEquation2D*>(&equation());
 
   const auto addFaceDelta = [&](int element, int localFace, int localNode,
                                 int volumeNode, const Eigen::VectorXd& state,
@@ -398,6 +416,33 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHSFromVolume(
           (numericalFlux(v) - interiorNormalFlux(v)) * liftScale;
     }
   };
+
+  const auto addNonconservativeDelta =
+      [&](int element, int localFace, int localNode, int volumeNode,
+          const Eigen::VectorXd& interiorState,
+          const Eigen::VectorXd& exteriorState) {
+        if (nonconservativeEquation == nullptr) {
+          return;
+        }
+        const int faceRow = localFace * nfp + localNode;
+        const Eigen::Vector2d normal(
+            mesh_->faceNormalsX()(faceRow, element),
+            mesh_->faceNormalsY()(faceRow, element));
+        const Eigen::VectorXd fluctuation =
+            nonconservativeEquation->nonconservativeInterfaceFluctuation(
+                interiorState, exteriorState, normal);
+        if (fluctuation.size() != numVariables()) {
+          throw std::logic_error(
+              "Static nonconservative fluctuation size mismatch.");
+        }
+        const double liftScale =
+            mesh_->faceJacobians()(faceRow, element) /
+            mesh_->jacobians()(volumeNode, element);
+        for (int v = 0; v < numVariables(); ++v) {
+          faceFluxDeltas[v](faceRow, element) +=
+              fluctuation(v) * liftScale;
+        }
+      };
 
   for (int interfaceIndex = 0;
        interfaceIndex < static_cast<int>(meshCache_.interfaces.size());
@@ -425,6 +470,12 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHSFromVolume(
                    interfaceFlux);
       addFaceDelta(secondaryElement, secondaryFace, secondaryLocalNode, secondaryNode,
                    secondaryState, -interfaceFlux);
+      addNonconservativeDelta(
+          primaryElement, primaryFace, localNode, primaryNode,
+          primaryState, secondaryState);
+      addNonconservativeDelta(
+          secondaryElement, secondaryFace, secondaryLocalNode,
+          secondaryNode, secondaryState, primaryState);
     }
   }
 
@@ -453,6 +504,14 @@ Field2D DGSpatialOperator2D::computeHyperbolicRHSFromVolume(
 
         addFaceDelta(element, localFace, localNode, interiorNode, minusState,
                      faceNumericalFlux);
+        if (nonconservativeEquation != nullptr) {
+          const Eigen::VectorXd plusState =
+              hyperbolicBoundary().exteriorState(
+                  equation(), faceGeometry, minusState, time);
+          addNonconservativeDelta(
+              element, localFace, localNode, interiorNode,
+              minusState, plusState);
+        }
       }
     }
   }

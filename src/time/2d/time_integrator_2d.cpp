@@ -154,7 +154,7 @@ const RDPK3SpFSAL49Tableau2D& rdpk3SpFsal49Tableau() {
   return table;
 }
 
-void validateRDPK3SpFSAL49Options(
+void validateRDPK3SpFSAL49OptionsImpl(
     const RDPK3SpFSAL49Options2D& options) {
   if (!std::isfinite(options.absoluteTolerance) ||
       options.absoluteTolerance <= 0.0) {
@@ -368,6 +368,10 @@ RDPK3SpFSAL49StepResult2D adaptiveRDPK3SpFSAL49Step(
 }
 
 }  // namespace
+
+void RDPK3SpFSAL49Options2D::validate() const {
+  validateRDPK3SpFSAL49OptionsImpl(*this);
+}
 
 void NoOpHyperbolicStageHook2D::apply(const DGSpatialOperator2D& spatial,
                                       Field2D& state) const {
@@ -844,7 +848,7 @@ RDPK3SpFSAL49HyperbolicParabolicIntegrator2D::
     RDPK3SpFSAL49HyperbolicParabolicIntegrator2D(
         RDPK3SpFSAL49Options2D options)
     : options_(options) {
-  validateRDPK3SpFSAL49Options(options_);
+  options_.validate();
 }
 
 void RDPK3SpFSAL49HyperbolicParabolicIntegrator2D::reset() {

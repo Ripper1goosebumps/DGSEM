@@ -9,7 +9,7 @@
 
 namespace dgsem {
 
-class CompressibleNavierStokesDiffusion2D;
+class CompressibleViscousDiffusionModel2D;
 
 struct ParabolicFaceGeometry2D {
   std::string boundaryName;
@@ -27,22 +27,22 @@ class ParabolicBoundaryCondition2D {
 
   virtual std::string name() const = 0;
   virtual void validateForDiffusion(
-      const CompressibleNavierStokesDiffusion2D& diffusion) const = 0;
+      const CompressibleViscousDiffusionModel2D& diffusion) const = 0;
 
   Eigen::VectorXd boundaryGradientVariables(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables) const {
     return boundaryGradientVariables(diffusion, faceGeometry,
                                      interiorGradientVariables, 0.0);
   }
   virtual Eigen::VectorXd boundaryGradientVariables(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables, double time) const = 0;
 
   Eigen::VectorXd normalViscousFlux(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,
@@ -52,7 +52,7 @@ class ParabolicBoundaryCondition2D {
                              interiorGradientVariablesY, 0.0);
   }
   virtual Eigen::VectorXd normalViscousFlux(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,
@@ -82,14 +82,14 @@ class ParabolicBoundaryRegistry2D final : public ParabolicBoundaryCondition2D {
 
   std::string name() const override { return "ParabolicBoundaryRegistry2D"; }
   void validateForDiffusion(
-      const CompressibleNavierStokesDiffusion2D& diffusion) const override;
+      const CompressibleViscousDiffusionModel2D& diffusion) const override;
   Eigen::VectorXd boundaryGradientVariables(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       double time) const override;
   Eigen::VectorXd normalViscousFlux(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,
@@ -108,14 +108,42 @@ class ExtrapolateParabolicBoundary2D final : public ParabolicBoundaryCondition2D
 
   std::string name() const override { return "ExtrapolateParabolicBoundary2D"; }
   void validateForDiffusion(
-      const CompressibleNavierStokesDiffusion2D& diffusion) const override;
+      const CompressibleViscousDiffusionModel2D& diffusion) const override;
   Eigen::VectorXd boundaryGradientVariables(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       double time) const override;
   Eigen::VectorXd normalViscousFlux(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
+      const ParabolicFaceGeometry2D& faceGeometry,
+      const Eigen::VectorXd& interiorGradientVariables,
+      const Eigen::VectorXd& interiorGradientVariablesX,
+      const Eigen::VectorXd& interiorGradientVariablesY,
+      double time) const override;
+};
+
+// Symmetry/free-slip and adiabatic wall for compressible viscous models.
+// The boundary trace removes normal velocity and the prescribed normal
+// viscous flux is zero, including heat and any future species diffusion.
+class FreeSlipAdiabaticWallNavierStokesBoundary2D final
+    : public ParabolicBoundaryCondition2D {
+ public:
+  using ParabolicBoundaryCondition2D::boundaryGradientVariables;
+  using ParabolicBoundaryCondition2D::normalViscousFlux;
+
+  std::string name() const override {
+    return "FreeSlipAdiabaticWallNavierStokesBoundary2D";
+  }
+  void validateForDiffusion(
+      const CompressibleViscousDiffusionModel2D& diffusion) const override;
+  Eigen::VectorXd boundaryGradientVariables(
+      const CompressibleViscousDiffusionModel2D& diffusion,
+      const ParabolicFaceGeometry2D& faceGeometry,
+      const Eigen::VectorXd& interiorGradientVariables,
+      double time) const override;
+  Eigen::VectorXd normalViscousFlux(
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,
@@ -128,18 +156,18 @@ class DirichletParabolicBoundary2D final : public ParabolicBoundaryCondition2D {
   using ParabolicBoundaryCondition2D::boundaryGradientVariables;
   using ParabolicBoundaryCondition2D::normalViscousFlux;
 
-  explicit DirichletParabolicBoundary2D(Eigen::Vector4d gradientVariables);
+  explicit DirichletParabolicBoundary2D(Eigen::VectorXd gradientVariables);
 
   std::string name() const override { return "DirichletParabolicBoundary2D"; }
   void validateForDiffusion(
-      const CompressibleNavierStokesDiffusion2D& diffusion) const override;
+      const CompressibleViscousDiffusionModel2D& diffusion) const override;
   Eigen::VectorXd boundaryGradientVariables(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       double time) const override;
   Eigen::VectorXd normalViscousFlux(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,
@@ -147,7 +175,7 @@ class DirichletParabolicBoundary2D final : public ParabolicBoundaryCondition2D {
       double time) const override;
 
  private:
-  Eigen::Vector4d gradientVariables_ = Eigen::Vector4d::Zero();
+  Eigen::VectorXd gradientVariables_;
 };
 
 class VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D final
@@ -163,14 +191,14 @@ class VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D final
     return "VelocityDirichletAdiabaticFarfieldNavierStokesBoundary2D";
   }
   void validateForDiffusion(
-      const CompressibleNavierStokesDiffusion2D& diffusion) const override;
+      const CompressibleViscousDiffusionModel2D& diffusion) const override;
   Eigen::VectorXd boundaryGradientVariables(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       double time) const override;
   Eigen::VectorXd normalViscousFlux(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,
@@ -198,14 +226,14 @@ class NoSlipAdiabaticWallNavierStokesBoundary2D final
     return "NoSlipAdiabaticWallNavierStokesBoundary2D";
   }
   void validateForDiffusion(
-      const CompressibleNavierStokesDiffusion2D& diffusion) const override;
+      const CompressibleViscousDiffusionModel2D& diffusion) const override;
   Eigen::VectorXd boundaryGradientVariables(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       double time) const override;
   Eigen::VectorXd normalViscousFlux(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,
@@ -231,14 +259,14 @@ class NoSlipIsothermalWallNavierStokesBoundary2D final
     return "NoSlipIsothermalWallNavierStokesBoundary2D";
   }
   void validateForDiffusion(
-      const CompressibleNavierStokesDiffusion2D& diffusion) const override;
+      const CompressibleViscousDiffusionModel2D& diffusion) const override;
   Eigen::VectorXd boundaryGradientVariables(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       double time) const override;
   Eigen::VectorXd normalViscousFlux(
-      const CompressibleNavierStokesDiffusion2D& diffusion,
+      const CompressibleViscousDiffusionModel2D& diffusion,
       const ParabolicFaceGeometry2D& faceGeometry,
       const Eigen::VectorXd& interiorGradientVariables,
       const Eigen::VectorXd& interiorGradientVariablesX,

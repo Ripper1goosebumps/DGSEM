@@ -4,6 +4,10 @@
 
 #include <string>
 
+#include "dgsem/core/2d/amr/adaptive_leaf_data_2d.hpp"
+#include "dgsem/core/2d/amr/adaptive_mpi_trace_exchange_2d.hpp"
+#include "dgsem/core/2d/amr/distributed_leaf_directory_2d.hpp"
+#include "dgsem/core/2d/amr/quad_forest_connectivity_2d.hpp"
 #include "dgsem/core/2d/field_2d.hpp"
 #include "dgsem/core/2d/mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
@@ -18,6 +22,8 @@ class MPIInterfaceExchangeCache2D;
 enum class HennemannGassnerVariable2D {
   kDensity,
   kDensityPressure,
+  // Trixi's `variable = first`, used by scalar conservation laws such as KPP.
+  kFirstComponent,
 };
 
 struct HennemannGassnerIndicatorStats2D {
@@ -41,6 +47,19 @@ class HennemannGassnerShockIndicator2D {
                                const Mesh2D& mesh,
                                const HyperbolicEquation2D& equation,
                                const Field2D& state) const;
+  Eigen::VectorXd computeAlphaAdaptive(
+      const OrthonormalLegendre2D& reference,
+      const AdaptiveLeafLayout2D& layout,
+      const QuadForestConnectivity2D& connectivity,
+      const HyperbolicEquation2D& equation,
+      const Field2D& state) const;
+  Eigen::VectorXd computeAlphaDistributedAdaptive(
+      const OrthonormalLegendre2D& reference,
+      const QuadForestConnectivity2D& localConnectivity,
+      const HyperbolicEquation2D& equation,
+      const Field2D& localState,
+      const DistributedLeafDirectory2D& directory,
+      const AdaptiveMPITraceExchangeCache2D& traceExchange) const;
 
   Eigen::VectorXd computeAlphaWithMPIInterfaceFaces(
       const OrthonormalLegendre2D& reference, const Mesh2D& mesh,
@@ -65,11 +84,15 @@ class HennemannGassnerShockIndicator2D {
   double indicatorVariable(const HyperbolicEquation2D& equation,
                            const Eigen::VectorXd& state) const;
   Eigen::VectorXd computeRawAlpha(const OrthonormalLegendre2D& reference,
-                                  const Mesh2D& mesh,
+                                  int numElements,
                                   const HyperbolicEquation2D& equation,
                                   const Field2D& state) const;
   Eigen::VectorXd applySmoothing(const Mesh2D& mesh,
                                  const Eigen::VectorXd& alpha) const;
+  Eigen::VectorXd applyAdaptiveSmoothing(
+      const AdaptiveLeafLayout2D& layout,
+      const QuadForestConnectivity2D& connectivity,
+      const Eigen::VectorXd& alpha) const;
   Eigen::VectorXd applySmoothingWithMPIInterfaceFaces(
       const OrthonormalLegendre2D& reference,
       const Eigen::VectorXd& rawAlpha, Eigen::VectorXd smoothedAlpha,

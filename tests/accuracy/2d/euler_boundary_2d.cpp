@@ -59,6 +59,63 @@ int main() {
   requireNear(topPrimitive(3), 1.1, 1.0e-14,
               "SupersonicInflowEulerBoundary2D top pressure mismatch.");
 
+  const dgsem::EulerPrimitiveState2D supersonicFreestream{
+      1.0, 2.4, 0.1, 1.0};
+  const dgsem::SupersonicFreestreamEulerBoundary2D
+      supersonicFarfield(supersonicFreestream);
+  supersonicFarfield.validateForEquation(equation);
+  const Eigen::Vector4d supersonicFreestreamState =
+      equation.primitiveToConservative(
+          supersonicFreestream.density,
+          supersonicFreestream.velocityX,
+          supersonicFreestream.velocityY,
+          supersonicFreestream.pressure);
+  const Eigen::Vector4d perturbedSupersonicInterior =
+      equation.primitiveToConservative(0.83, 1.7, -0.2, 0.74);
+  const Eigen::Vector4d circularInflowState =
+      supersonicFarfield.exteriorState(
+          equation,
+          makeFaceGeometry("farfield_inflow",
+                           Eigen::Vector2d(-1.0, 0.0)),
+          perturbedSupersonicInterior);
+  requireNear(
+      (circularInflowState - supersonicFreestreamState).norm(),
+      0.0, 1.0e-14,
+      "SupersonicFreestreamEulerBoundary2D should impose the complete "
+      "freestream state at incoming O-grid nodes.");
+  const Eigen::Vector4d circularOutflowState =
+      supersonicFarfield.exteriorState(
+          equation,
+          makeFaceGeometry("farfield_outflow",
+                           Eigen::Vector2d(1.0, 0.0)),
+          perturbedSupersonicInterior);
+  requireNear(
+      (circularOutflowState - perturbedSupersonicInterior).norm(),
+      0.0, 1.0e-14,
+      "SupersonicFreestreamEulerBoundary2D should extrapolate the "
+      "interior state at outgoing O-grid nodes.");
+  const Eigen::Vector4d circularTopInflowState =
+      supersonicFarfield.exteriorState(
+          equation,
+          makeFaceGeometry("farfield_top",
+                           Eigen::Vector2d(0.0, -1.0)),
+          supersonicFreestreamState);
+  requireNear(
+      (circularTopInflowState - supersonicFreestreamState).norm(),
+      0.0, 1.0e-14,
+      "SupersonicFreestreamEulerBoundary2D should preserve uniform flow "
+      "on a locally subsonic portion of a supersonic O-grid farfield.");
+  const Eigen::Vector4d circularTopCharacteristicState =
+      supersonicFarfield.exteriorState(
+          equation,
+          makeFaceGeometry("farfield_top_perturbed",
+                           Eigen::Vector2d(0.0, -1.0)),
+          perturbedSupersonicInterior);
+  require(equation.density(circularTopCharacteristicState) > 0.0 &&
+              equation.pressure(circularTopCharacteristicState) > 0.0,
+          "SupersonicFreestreamEulerBoundary2D should produce an "
+          "admissible locally subsonic characteristic state.");
+
   const Eigen::Vector4d interiorWallState =
       equation.primitiveToConservative(1.2, 2.0, -0.5, 1.0);
   const dgsem::SlipWallEulerBoundary2D slipWall;

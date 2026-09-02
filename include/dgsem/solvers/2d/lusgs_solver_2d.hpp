@@ -5,12 +5,15 @@
 
 #include <Eigen/Dense>
 
+#include <cstddef>
 #include <functional>
 #include <string>
 
 namespace dgsem {
 
 class DGSpatialOperator2D;
+class DistributedAdaptiveAMRState2D;
+class DistributedAdaptiveDGSolver2D;
 class MPIInterfaceExchangeCache2D;
 class StaticLocalMesh2D;
 
@@ -69,6 +72,45 @@ class LUSGSSteadySolver2D final {
 
  private:
   const DGSpatialOperator2D* spatial_ = nullptr;
+  LUSGSOptions2D options_;
+};
+
+// Point-block LU-SGS defect correction for a fixed publication of a
+// distributed adaptive Navier--Stokes mesh. The nonlinear defect is the
+// complete hyperbolic plus BR1 residual, including local/MPI mortars. The
+// approximate Jacobian contains the element volume and local conforming-face
+// hyperbolic couplings. Remote-rank and nonconforming couplings are lagged,
+// while the parabolic spectral radius is retained in the pseudo-time
+// diagonal. Consequently, every converged fixed point satisfies the complete
+// adaptive Navier--Stokes discretization even though the preconditioner is
+// deliberately cheaper than its exact Jacobian.
+//
+// Mesh adaptation must occur between calls to iterate(). A mesh transaction
+// invalidates the previous linearization, but iterate() rebuilds all
+// point-block data from the newly published state on its next call.
+class DistributedAdaptiveNavierStokesLUSGSSteadySolver2D final {
+ public:
+  explicit DistributedAdaptiveNavierStokesLUSGSSteadySolver2D(
+      const DistributedAdaptiveDGSolver2D& solver,
+      LUSGSOptions2D options = {});
+
+  std::string name() const {
+    return "DistributedAdaptiveNavierStokesPointBlockLUSGS2D";
+  }
+  const DistributedAdaptiveDGSolver2D& solver() const noexcept {
+    return *solver_;
+  }
+  const LUSGSOptions2D& options() const noexcept { return options_; }
+
+  void setCfl(double cfl);
+  void setRelaxation(double relaxation);
+
+  LUSGSIterationResult2D iterate(
+      DistributedAdaptiveAMRState2D& state, double pseudoTime = 0.0,
+      std::size_t attemptedIteration = 0) const;
+
+ private:
+  const DistributedAdaptiveDGSolver2D* solver_ = nullptr;
   LUSGSOptions2D options_;
 };
 

@@ -8,6 +8,11 @@ namespace dgsem {
 
 class HyperbolicEquation2D;
 
+enum class RusanovWaveSpeedEstimate2D {
+  kEquationBounds,
+  kEulerNaive,
+};
+
 class HyperbolicNumericalFlux2D {
  public:
   virtual ~HyperbolicNumericalFlux2D() = default;
@@ -21,11 +26,23 @@ class HyperbolicNumericalFlux2D {
 
 class RusanovFlux2D final : public HyperbolicNumericalFlux2D {
  public:
-  std::string name() const override { return "Rusanov"; }
+  explicit RusanovFlux2D(
+      RusanovWaveSpeedEstimate2D waveSpeedEstimate =
+          RusanovWaveSpeedEstimate2D::kEquationBounds)
+      : waveSpeedEstimate_(waveSpeedEstimate) {}
+
+  std::string name() const override;
+  RusanovWaveSpeedEstimate2D waveSpeedEstimate() const noexcept {
+    return waveSpeedEstimate_;
+  }
   Eigen::VectorXd evaluate(const HyperbolicEquation2D& equation,
                            const Eigen::VectorXd& minusState,
                            const Eigen::VectorXd& plusState,
                            const Eigen::Vector2d& normal) const override;
+
+ private:
+  RusanovWaveSpeedEstimate2D waveSpeedEstimate_ =
+      RusanovWaveSpeedEstimate2D::kEquationBounds;
 };
 
 class HLLFlux2D final : public HyperbolicNumericalFlux2D {

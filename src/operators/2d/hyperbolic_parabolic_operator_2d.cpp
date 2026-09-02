@@ -38,6 +38,8 @@ void DGHyperbolicParabolicOperator2D::validateCompatibility() const {
     throw std::invalid_argument(
         "DGHyperbolicParabolicOperator2D operator shape mismatch.");
   }
+  parabolicOperator_->diffusion().validateForEquation(
+      hyperbolicOperator_.equation());
 }
 
 Field2D DGHyperbolicParabolicOperator2D::sample(

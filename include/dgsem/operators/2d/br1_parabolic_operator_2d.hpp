@@ -8,7 +8,7 @@
 #include "dgsem/core/2d/mesh_2d.hpp"
 #include "dgsem/core/2d/reference_element_2d.hpp"
 #include "dgsem/core/2d/static_local_mesh_2d.hpp"
-#include "dgsem/equations/2d/navier_stokes_2d.hpp"
+#include "dgsem/equations/2d/compressible_viscous_diffusion_model_2d.hpp"
 #include "dgsem/operators/2d/parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/parabolic_gradient_2d.hpp"
 #include "dgsem/utils/mpi_compat.hpp"
@@ -21,10 +21,10 @@ class BR1ParabolicOperator2D final : public ParabolicOperator2D {
  public:
   BR1ParabolicOperator2D(
       OrthonormalLegendre2D reference, std::shared_ptr<Mesh2D> mesh,
-      std::shared_ptr<CompressibleNavierStokesDiffusion2D> diffusion);
+      std::shared_ptr<CompressibleViscousDiffusionModel2D> diffusion);
   BR1ParabolicOperator2D(
       OrthonormalLegendre2D reference, std::shared_ptr<Mesh2D> mesh,
-      std::shared_ptr<CompressibleNavierStokesDiffusion2D> diffusion,
+      std::shared_ptr<CompressibleViscousDiffusionModel2D> diffusion,
       std::shared_ptr<ParabolicBoundaryCondition2D> parabolicBoundary);
 
   int numVariables() const noexcept override { return diffusion_->numVars(); }
@@ -41,7 +41,7 @@ class BR1ParabolicOperator2D final : public ParabolicOperator2D {
     return reference_;
   }
   const Mesh2D& mesh() const noexcept override { return *mesh_; }
-  const CompressibleNavierStokesDiffusion2D& diffusion()
+  const CompressibleViscousDiffusionModel2D& diffusion()
       const noexcept override {
     return *diffusion_;
   }
@@ -109,7 +109,7 @@ class BR1ParabolicOperator2D final : public ParabolicOperator2D {
 
   OrthonormalLegendre2D reference_;
   std::shared_ptr<Mesh2D> mesh_;
-  std::shared_ptr<CompressibleNavierStokesDiffusion2D> diffusion_;
+  std::shared_ptr<CompressibleViscousDiffusionModel2D> diffusion_;
   std::shared_ptr<ParabolicBoundaryCondition2D> parabolicBoundary_;
   MeshComputationCache2D meshCache_;
 };

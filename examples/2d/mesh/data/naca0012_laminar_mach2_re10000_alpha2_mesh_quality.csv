@@ -1,0 +1,13 @@
+quantity,value
+circumferential_elements,192
+radial_elements,64
+root_elements,12288
+corner_nodes,12480
+geometry_degree,3
+farfield_radius_over_c,20.0
+first_layer_height_over_c,0.0014999999999999974
+wall_normal_growth_ratio,1.1220487425588863
+outermost_layer_height_over_c,2.122412680992159
+minimum_corner_quad_area,2.5250684625623e-06
+maximum_corner_quad_area,1.3447117101822474
+classical_thickness_zero,1.0089304113651427

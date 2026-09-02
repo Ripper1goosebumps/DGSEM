@@ -45,7 +45,7 @@ bool isMPIBoundaryName(const std::string& boundaryName) {
 
 BR2ParabolicOperator2D::BR2ParabolicOperator2D(
     OrthonormalLegendre2D reference, std::shared_ptr<Mesh2D> mesh,
-    std::shared_ptr<CompressibleNavierStokesDiffusion2D> diffusion,
+    std::shared_ptr<CompressibleViscousDiffusionModel2D> diffusion,
     double stabilizationFactor)
     : BR2ParabolicOperator2D(
           std::move(reference), std::move(mesh), std::move(diffusion),
@@ -54,7 +54,7 @@ BR2ParabolicOperator2D::BR2ParabolicOperator2D(
 
 BR2ParabolicOperator2D::BR2ParabolicOperator2D(
     OrthonormalLegendre2D reference, std::shared_ptr<Mesh2D> mesh,
-    std::shared_ptr<CompressibleNavierStokesDiffusion2D> diffusion,
+    std::shared_ptr<CompressibleViscousDiffusionModel2D> diffusion,
     std::shared_ptr<ParabolicBoundaryCondition2D> parabolicBoundary,
     double stabilizationFactor)
     : reference_(std::move(reference)),

@@ -212,6 +212,30 @@ int main() {
               std::abs(4.0) + 2.0 * soundSpeed, 1.0e-14,
               "EulerEquation2D wave speed should scale with normal length.");
 
+  const dgsem::RusanovFlux2D naiveRusanov(
+      dgsem::RusanovWaveSpeedEstimate2D::kEulerNaive);
+  const Eigen::Vector4d fastState =
+      equation.primitiveToConservative(1.0, 2.0, 0.0, 0.1);
+  const Eigen::Vector4d highSoundSpeedState =
+      equation.primitiveToConservative(1.0, 0.1, 0.0, 2.0);
+  const Eigen::Vector2d xNormal = Eigen::Vector2d::UnitX();
+  const double naiveLambda =
+      2.0 + std::sqrt(gamma * 2.0);
+  const Eigen::Vector4d expectedNaiveRusanov =
+      0.5 * (equation.normalFlux(fastState, xNormal) +
+             equation.normalFlux(highSoundSpeedState, xNormal)) -
+      0.5 * naiveLambda * (highSoundSpeedState - fastState);
+  const Eigen::VectorXd computedNaiveRusanov =
+      naiveRusanov.evaluate(equation, fastState, highSoundSpeedState,
+                            xNormal);
+  require(naiveRusanov.name() == "RusanovEulerNaive",
+          "Euler-naive Rusanov flux name mismatch.");
+  for (int v = 0; v < equation.numVars(); ++v) {
+    requireNear(computedNaiveRusanov(v), expectedNaiveRusanov(v),
+                1.0e-13,
+                "Euler-naive Rusanov wave speed must match Trixi.");
+  }
+
   const dgsem::HLLFlux2D hllFlux;
   const dgsem::HLLCFlux2D hllcFlux;
   const dgsem::RoeFlux2D roeFlux;
@@ -234,7 +258,6 @@ int main() {
       equation.primitiveToConservative(1.0, 0.4, 0.2, 1.0);
   const Eigen::Vector4d rightContactState =
       equation.primitiveToConservative(0.5, 0.4, -0.3, 1.0);
-  const Eigen::Vector2d xNormal = Eigen::Vector2d::UnitX();
   const Eigen::VectorXd expectedContactFlux =
       equation.normalFlux(leftContactState, xNormal);
   const Eigen::VectorXd computedContactFlux =

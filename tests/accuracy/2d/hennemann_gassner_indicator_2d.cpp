@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -276,6 +277,92 @@ int main() {
             << cartesianLegacyDifference << '\n';
   require(cartesianLegacyDifference < 1.0e-13,
           "Cartesian HG RHS should agree with the legacy formulation.");
+
+  // Compare the original piecewise-constant LGL subcell FV update with the
+  // second-order inner MUSCL reconstruction used by the RTI Trixi elixir.
+  auto hllFlux = std::make_shared<dgsem::HLLFlux2D>();
+  const dgsem::SubcellFiniteVolumeIntegral2D firstOrderSubcell(
+      hllFlux, dgsem::SubcellFiniteVolumeReconstruction2D::kFirstOrder);
+  const dgsem::SubcellFiniteVolumeIntegral2D secondOrderSubcell(
+      hllFlux,
+      dgsem::SubcellFiniteVolumeReconstruction2D::
+          kMUSCLMonotonizedCentralPrimitiveInner);
+  dgsem::Field2D smoothState(4, reference.numNodes(), mesh->numElements());
+  for (int element = 0; element < mesh->numElements(); ++element) {
+    for (int node = 0; node < reference.numNodes(); ++node) {
+      const double x = mesh->x()(node, element);
+      const double y = mesh->y()(node, element);
+      const Eigen::Vector4d conservative =
+          equation.primitiveToConservative(
+              1.0 + 0.1 * x + 0.04 * y + 0.03 * x * x,
+              0.2 + 0.06 * x - 0.02 * y,
+              -0.1 + 0.03 * x + 0.05 * y,
+              1.0 + 0.04 * x + 0.03 * y * y);
+      for (int variable = 0; variable < 4; ++variable) {
+        smoothState.var(variable)(node, element) = conservative(variable);
+      }
+    }
+  }
+  const dgsem::Field2D firstOrderSubcellRhs =
+      firstOrderSubcell.computeVolumeRHS(reference, *mesh, equation,
+                                         smoothState);
+  const dgsem::Field2D secondOrderSubcellRhs =
+      secondOrderSubcell.computeVolumeRHS(reference, *mesh, equation,
+                                          smoothState);
+  double subcellOrderDifference = 0.0;
+  for (int variable = 0; variable < equation.numVars(); ++variable) {
+    require(firstOrderSubcellRhs.var(variable).allFinite() &&
+                secondOrderSubcellRhs.var(variable).allFinite(),
+            "First- and second-order subcell FV RHS must remain finite.");
+    subcellOrderDifference = std::max(
+        subcellOrderDifference,
+        (firstOrderSubcellRhs.var(variable) -
+         secondOrderSubcellRhs.var(variable))
+            .cwiseAbs()
+            .maxCoeff());
+    for (int element = 0; element < mesh->numElements(); ++element) {
+      double firstOrderIntegral = 0.0;
+      double secondOrderIntegral = 0.0;
+      for (int node = 0; node < reference.numNodes(); ++node) {
+        const double massWeight =
+            reference.weights()(node) * mesh->jacobians()(node, element);
+        firstOrderIntegral +=
+            massWeight * firstOrderSubcellRhs.var(variable)(node, element);
+        secondOrderIntegral +=
+            massWeight * secondOrderSubcellRhs.var(variable)(node, element);
+      }
+      require(std::abs(firstOrderIntegral - secondOrderIntegral) < 1.0e-11,
+              "O1 and O2 inner subcell FV must have identical element "
+              "boundary-flux integrals.");
+    }
+  }
+  require(subcellOrderDifference > 1.0e-10,
+          "MUSCL-MC reconstruction should change a nonconstant subcell "
+          "volume RHS.");
+  const dgsem::Field2D secondOrderConstantRhs =
+      secondOrderSubcell.computeVolumeRHS(reference, *mesh, equation,
+                                          constantState);
+  for (int variable = 0; variable < equation.numVars(); ++variable) {
+    require(secondOrderConstantRhs.var(variable).cwiseAbs().maxCoeff() <
+                1.0e-12,
+            "MUSCL-MC subcell FV must preserve a constant Euler state.");
+  }
+  require(secondOrderSubcell.name().find("MUSCLMCPrimitiveInner") !=
+              std::string::npos,
+          "Second-order subcell FV name should expose its reconstruction.");
+
+  dgsem::VolumeIntegralShockCapturingHG2D secondOrderHgVolumeIntegral(
+      indicatorSmooth, highOrderVolumeIntegral, hllFlux, nullptr,
+      dgsem::SubcellFiniteVolumeReconstruction2D::
+          kMUSCLMonotonizedCentralPrimitiveInner);
+  const dgsem::Field2D secondOrderHgRhs =
+      secondOrderHgVolumeIntegral.computeVolumeRHS(
+          reference, *mesh, equation, oscillatoryState);
+  for (int variable = 0; variable < equation.numVars(); ++variable) {
+    require(secondOrderHgRhs.var(variable).allFinite(),
+            "HG blending with second-order MC subcell FV should return "
+            "finite RHS values.");
+  }
 
   auto distortedMesh = makeDistortedQuadMesh(reference);
   require(distortedMesh->sx().cwiseAbs().maxCoeff() > 1.0e-8 ||

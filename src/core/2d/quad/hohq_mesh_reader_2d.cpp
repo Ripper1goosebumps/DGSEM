@@ -5,7 +5,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
+#include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -354,14 +357,7 @@ MeshTopology2D buildTopologyFromHohqSurfaces(
   return topology;
 }
 
-}  // namespace
-
-CurvilinearQuadMeshData2D readHohqMesh2D(const std::filesystem::path& path) {
-  std::ifstream input(path);
-  if (!input) {
-    throw std::runtime_error("Cannot open HOHQMesh file: " + path.string());
-  }
-
+CurvilinearQuadMeshData2D parseHohqMesh2D(std::istream& input) {
   const std::string header = readToken(input, "mesh header");
   if (header != "ISM-V2") {
     throw std::invalid_argument("Unsupported HOHQMesh file header: " + header);
@@ -471,6 +467,131 @@ CurvilinearQuadMeshData2D readHohqMesh2D(const std::filesystem::path& path) {
   validateCurvedFacesAgainstSurfaces(data, surfaces);
 
   return data;
+}
+
+std::uint64_t pathFingerprint(const std::filesystem::path& path) noexcept {
+  constexpr std::uint64_t offset = 14695981039346656037ULL;
+  constexpr std::uint64_t prime = 1099511628211ULL;
+  std::uint64_t hash = offset;
+  for (const unsigned char byte : path.string()) {
+    hash ^= static_cast<std::uint64_t>(byte);
+    hash *= prime;
+  }
+  return hash;
+}
+
+#if DGSEM_USE_MPI
+
+void checkMpiError(int errorCode, const char* context) {
+  if (errorCode != MPI_SUCCESS) {
+    throw std::runtime_error(std::string(context) + " failed.");
+  }
+}
+
+std::pair<std::uint64_t, std::uint64_t> uniformByteRange(
+    std::uint64_t count, int rank, int size) {
+  const std::uint64_t ranks = static_cast<std::uint64_t>(size);
+  const std::uint64_t base = count / ranks;
+  const std::uint64_t remainder = count % ranks;
+  const std::uint64_t rankValue = static_cast<std::uint64_t>(rank);
+  return {
+      rankValue * base + std::min(rankValue, remainder),
+      base + (rankValue < remainder ? 1 : 0)};
+}
+
+#endif
+
+}  // namespace
+
+CurvilinearQuadMeshData2D readHohqMesh2D(
+    const std::filesystem::path& path) {
+  std::ifstream input(path);
+  if (!input) {
+    throw std::runtime_error("Cannot open HOHQMesh file: " + path.string());
+  }
+  return parseHohqMesh2D(input);
+}
+
+CurvilinearQuadMeshData2D readHohqMeshDistributed2D(
+    const std::filesystem::path& path, MPI_Comm communicator) {
+#if DGSEM_USE_MPI
+  int rank = 0;
+  int size = 1;
+  checkMpiError(MPI_Comm_rank(communicator, &rank),
+                "MPI_Comm_rank distributed HOHQMesh read");
+  checkMpiError(MPI_Comm_size(communicator, &size),
+                "MPI_Comm_size distributed HOHQMesh read");
+  if (path.empty()) {
+    throw std::invalid_argument(
+        "Distributed HOHQMesh input path must not be empty.");
+  }
+  const std::uint64_t localPathFingerprint = pathFingerprint(path);
+  std::uint64_t minimumPathFingerprint = 0;
+  std::uint64_t maximumPathFingerprint = 0;
+  checkMpiError(
+      MPI_Allreduce(&localPathFingerprint, &minimumPathFingerprint, 1,
+                    MPI_UINT64_T, MPI_MIN, communicator),
+      "MPI_Allreduce distributed HOHQMesh path minimum");
+  checkMpiError(
+      MPI_Allreduce(&localPathFingerprint, &maximumPathFingerprint, 1,
+                    MPI_UINT64_T, MPI_MAX, communicator),
+      "MPI_Allreduce distributed HOHQMesh path maximum");
+  if (minimumPathFingerprint != maximumPathFingerprint) {
+    throw std::invalid_argument(
+        "Distributed HOHQMesh input path differs across ranks.");
+  }
+
+  MPI_File file = MPI_FILE_NULL;
+  checkMpiError(
+      MPI_File_open(communicator,
+                    const_cast<char*>(path.string().c_str()),
+                    MPI_MODE_RDONLY, MPI_INFO_NULL, &file),
+      "MPI_File_open distributed HOHQMesh");
+  MPI_Offset fileSize = 0;
+  const int sizeError = MPI_File_get_size(file, &fileSize);
+  if (sizeError != MPI_SUCCESS || fileSize <= 0 ||
+      static_cast<std::uint64_t>(fileSize) >
+          static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+    MPI_File_close(&file);
+    throw std::runtime_error(
+        "Distributed HOHQMesh file is empty, unreadable, or exceeds "
+        "the current replicated-parser MPI range.");
+  }
+  const std::uint64_t numBytes = static_cast<std::uint64_t>(fileSize);
+  const auto localRange = uniformByteRange(numBytes, rank, size);
+  std::vector<char> localBytes(static_cast<std::size_t>(localRange.second));
+  const int readError = MPI_File_read_at_all(
+      file, static_cast<MPI_Offset>(localRange.first),
+      localBytes.empty() ? nullptr : localBytes.data(),
+      static_cast<int>(localBytes.size()), MPI_CHAR, MPI_STATUS_IGNORE);
+  const int closeError = MPI_File_close(&file);
+  checkMpiError(readError, "MPI_File_read_at_all distributed HOHQMesh");
+  checkMpiError(closeError, "MPI_File_close distributed HOHQMesh");
+
+  std::vector<int> counts(static_cast<std::size_t>(size), 0);
+  std::vector<int> offsets(static_cast<std::size_t>(size), 0);
+  int total = 0;
+  for (int source = 0; source < size; ++source) {
+    const auto range = uniformByteRange(numBytes, source, size);
+    counts[static_cast<std::size_t>(source)] =
+        static_cast<int>(range.second);
+    offsets[static_cast<std::size_t>(source)] = total;
+    total += counts[static_cast<std::size_t>(source)];
+  }
+  std::vector<char> globalBytes(static_cast<std::size_t>(total));
+  checkMpiError(
+      MPI_Allgatherv(localBytes.empty() ? nullptr : localBytes.data(),
+                     static_cast<int>(localBytes.size()), MPI_CHAR,
+                     globalBytes.data(), counts.data(), offsets.data(),
+                     MPI_CHAR, communicator),
+      "MPI_Allgatherv distributed HOHQMesh text");
+  std::istringstream input(
+      std::string(globalBytes.data(), globalBytes.size()));
+  return parseHohqMesh2D(input);
+#else
+  (void)communicator;
+  return readHohqMesh2D(path);
+#endif
 }
 
 }  // namespace dgsem

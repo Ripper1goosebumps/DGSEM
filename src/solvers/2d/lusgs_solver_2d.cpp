@@ -1,11 +1,14 @@
 #include "dgsem/solvers/2d/lusgs_solver_2d.hpp"
 
 #include "dgsem/boundaries/2d/hyperbolic_boundary_2d.hpp"
+#include "dgsem/core/2d/amr/distributed_adaptive_mesh_storage_2d.hpp"
+#include "dgsem/core/2d/amr/distributed_leaf_directory_2d.hpp"
 #include "dgsem/core/2d/mesh_cache_2d.hpp"
 #include "dgsem/core/2d/mpi_interface_exchange_2d.hpp"
 #include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/equation_2d.hpp"
 #include "dgsem/fluxes/2d/hyperbolic_numerical_flux_2d.hpp"
+#include "dgsem/operators/2d/distributed_adaptive_solver_2d.hpp"
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
 #include "dgsem/utils/mpi_environment.hpp"
 
@@ -660,6 +663,554 @@ LUSGSIterationResult2D applyCorrection(
   return result;
 }
 
+void validateAdaptiveStateShape(
+    const DistributedAdaptiveDGSolver2D& solver,
+    const DistributedAdaptiveAMRState2D& state) {
+  const Field2D& localState = state.localSolution();
+  if (localState.numVars() != solver.spatialOperator().numVariables() ||
+      localState.numNodesPerElement() !=
+          solver.spatialOperator().numNodesPerElement() ||
+      localState.numElements() != state.directory().numLocalLeaves()) {
+    throw std::invalid_argument(
+        "Adaptive Navier-Stokes LU-SGS state shape does not match the "
+        "distributed spatial operator.");
+  }
+  state.localMesh().validate(state.directory());
+  if (!solver.hasParabolicOperator()) {
+    throw std::invalid_argument(
+        "Adaptive Navier-Stokes LU-SGS requires a BR1 parabolic operator.");
+  }
+}
+
+double adaptiveFaceLiftScale(
+    const OrthonormalLegendre2D& reference,
+    const ElementGeometryCache2D& geometry, int element, int localFace,
+    int localNode) {
+  const int faceRow = localFace * reference.numFaceNodes() + localNode;
+  const int volumeNode =
+      reference.faceNodeIndices()(localFace, localNode);
+  return reference.liftMatrix()(volumeNode, faceRow) *
+         geometry.faceJacobians(faceRow, element) /
+         geometry.jacobian(volumeNode, element);
+}
+
+HyperbolicFaceGeometry2D makeAdaptiveBoundaryGeometry(
+    const OrthonormalLegendre2D& reference,
+    const ElementGeometryCache2D& geometry,
+    const AdaptiveBoundaryFace2D& boundary, int element, int localNode) {
+  const int localFace = boundary.face.localFace;
+  const int faceRow = localFace * reference.numFaceNodes() + localNode;
+  HyperbolicFaceGeometry2D result;
+  result.boundaryName = boundary.boundaryName;
+  result.element = element;
+  result.localFace = localFace;
+  result.localNode = localNode;
+  result.coordinate =
+      Eigen::Vector2d(geometry.faceNodeX(faceRow, element),
+                      geometry.faceNodeY(faceRow, element));
+  result.outwardNormal =
+      Eigen::Vector2d(geometry.faceNormalsX(faceRow, element),
+                      geometry.faceNormalsY(faceRow, element));
+  result.surfaceJacobian = geometry.faceJacobians(faceRow, element);
+  return result;
+}
+
+void addAdaptiveInteriorFaceSide(
+    const AdaptiveDGSpatialOperator2D& spatial,
+    const ElementGeometryCache2D& geometry,
+    const LUSGSOptions2D& options, const Field2D& state, int element,
+    int localFace, int localNode, int neighborElement, int neighborFace,
+    int neighborLocalNode, PointBlockLinearization2D& linearization) {
+  const OrthonormalLegendre2D& reference = spatial.reference();
+  const int volumeNode =
+      reference.faceNodeIndices()(localFace, localNode);
+  const int neighborNode =
+      reference.faceNodeIndices()(neighborFace, neighborLocalNode);
+  const int rowPoint =
+      pointIndex(element, volumeNode, linearization.numNodes);
+  const int columnPoint =
+      pointIndex(neighborElement, neighborNode, linearization.numNodes);
+  const int faceRow = localFace * reference.numFaceNodes() + localNode;
+  const Eigen::Vector2d normal(
+      geometry.faceNormalsX(faceRow, element),
+      geometry.faceNormalsY(faceRow, element));
+  const Eigen::VectorXd minusState =
+      stateAtPoint(state, volumeNode, element);
+  const Eigen::VectorXd plusState =
+      stateAtPoint(state, neighborNode, neighborElement);
+  const auto minusFunction = [&](const Eigen::VectorXd& perturbed) {
+    return spatial.numericalFlux().evaluate(
+        spatial.equation(), perturbed, plusState, normal);
+  };
+  const auto plusFunction = [&](const Eigen::VectorXd& perturbed) {
+    return spatial.numericalFlux().evaluate(
+        spatial.equation(), minusState, perturbed, normal);
+  };
+  const Eigen::MatrixXd numericalMinus = finiteDifferenceJacobian(
+      minusFunction, minusState, options.finiteDifferenceRelativeStep);
+  const Eigen::MatrixXd numericalPlus = finiteDifferenceJacobian(
+      plusFunction, plusState, options.finiteDifferenceRelativeStep);
+  const Eigen::MatrixXd normalFlux =
+      normal(0) * linearization.fluxJacobianX.at(rowPoint) +
+      normal(1) * linearization.fluxJacobianY.at(rowPoint);
+  const double scale = adaptiveFaceLiftScale(
+      reference, geometry, element, localFace, localNode);
+  addDiagonalBlock(linearization, rowPoint,
+                   scale * (numericalMinus - normalFlux));
+  addLocalCoupling(linearization, rowPoint, columnPoint,
+                   scale * numericalPlus);
+}
+
+void addAdaptiveRemoteConformingFaceSide(
+    const AdaptiveDGSpatialOperator2D& spatial,
+    const ElementGeometryCache2D& geometry,
+    const LUSGSOptions2D& options, const Field2D& state,
+    const Eigen::MatrixXd& remoteState, int relationIndex, int element,
+    int localFace, int localNode,
+    PointBlockLinearization2D& linearization) {
+  const OrthonormalLegendre2D& reference = spatial.reference();
+  const int volumeNode =
+      reference.faceNodeIndices()(localFace, localNode);
+  const int rowPoint =
+      pointIndex(element, volumeNode, linearization.numNodes);
+  const int faceRow = localFace * reference.numFaceNodes() + localNode;
+  const Eigen::Vector2d normal(
+      geometry.faceNormalsX(faceRow, element),
+      geometry.faceNormalsY(faceRow, element));
+  const Eigen::VectorXd minusState =
+      stateAtPoint(state, volumeNode, element);
+  const Eigen::VectorXd plusState =
+      remoteState.row(localNode).transpose();
+  const auto minusFunction = [&](const Eigen::VectorXd& perturbed) {
+    return spatial.numericalFlux().evaluate(
+        spatial.equation(), perturbed, plusState, normal);
+  };
+  const auto plusFunction = [&](const Eigen::VectorXd& perturbed) {
+    return spatial.numericalFlux().evaluate(
+        spatial.equation(), minusState, perturbed, normal);
+  };
+  const Eigen::MatrixXd numericalMinus = finiteDifferenceJacobian(
+      minusFunction, minusState, options.finiteDifferenceRelativeStep);
+  const Eigen::MatrixXd numericalPlus = finiteDifferenceJacobian(
+      plusFunction, plusState, options.finiteDifferenceRelativeStep);
+  const Eigen::MatrixXd normalFlux =
+      normal(0) * linearization.fluxJacobianX.at(rowPoint) +
+      normal(1) * linearization.fluxJacobianY.at(rowPoint);
+  const double scale = adaptiveFaceLiftScale(
+      reference, geometry, element, localFace, localNode);
+  addDiagonalBlock(linearization, rowPoint,
+                   scale * (numericalMinus - normalFlux));
+  linearization.remoteCouplings.at(rowPoint).push_back(
+      {relationIndex, localNode, scale * numericalPlus});
+}
+
+void addAdaptiveBoundaryFaceSide(
+    const AdaptiveDGSpatialOperator2D& spatial,
+    const ElementGeometryCache2D& geometry,
+    const LUSGSOptions2D& options, const Field2D& state, double time,
+    const AdaptiveBoundaryFace2D& boundary, int element, int localNode,
+    PointBlockLinearization2D& linearization) {
+  const OrthonormalLegendre2D& reference = spatial.reference();
+  const int localFace = boundary.face.localFace;
+  const int volumeNode =
+      reference.faceNodeIndices()(localFace, localNode);
+  const int rowPoint =
+      pointIndex(element, volumeNode, linearization.numNodes);
+  const HyperbolicFaceGeometry2D faceGeometry =
+      makeAdaptiveBoundaryGeometry(
+          reference, geometry, boundary, element, localNode);
+  const Eigen::VectorXd interiorState =
+      stateAtPoint(state, volumeNode, element);
+  const auto boundaryFluxFunction =
+      [&](const Eigen::VectorXd& perturbed) {
+        return spatial.hyperbolicBoundary().numericalFlux(
+            spatial.equation(), spatial.numericalFlux(), faceGeometry,
+            perturbed, time);
+      };
+  const Eigen::MatrixXd numericalFlux = finiteDifferenceJacobian(
+      boundaryFluxFunction, interiorState,
+      options.finiteDifferenceRelativeStep);
+  const Eigen::MatrixXd normalFlux =
+      faceGeometry.outwardNormal(0) *
+          linearization.fluxJacobianX.at(rowPoint) +
+      faceGeometry.outwardNormal(1) *
+          linearization.fluxJacobianY.at(rowPoint);
+  const double scale = adaptiveFaceLiftScale(
+      reference, geometry, element, localFace, localNode);
+  addDiagonalBlock(linearization, rowPoint,
+                   scale * (numericalFlux - normalFlux));
+}
+
+PointBlockLinearization2D buildAdaptiveNavierStokesLinearization(
+    const DistributedAdaptiveDGSolver2D& solver,
+    const DistributedAdaptiveAMRState2D& adaptiveState,
+    const LUSGSOptions2D& options, double time,
+    std::vector<Eigen::MatrixXd>& remoteStates) {
+  const AdaptiveDGSpatialOperator2D& spatial = solver.spatialOperator();
+  const OrthonormalLegendre2D& reference = spatial.reference();
+  const DistributedLeafDirectory2D& directory =
+      adaptiveState.directory();
+  const DistributedAdaptiveMeshStorage2D& localMesh =
+      adaptiveState.localMesh();
+  const ElementGeometryCache2D& geometry = localMesh.ownedGeometry();
+  const Field2D& state = adaptiveState.localSolution();
+
+  PointBlockLinearization2D result;
+  result.numVars = spatial.numVariables();
+  result.numNodes = spatial.numNodesPerElement();
+  result.numElements = directory.numLocalLeaves();
+  const int numPoints = result.numNodes * result.numElements;
+  const Eigen::MatrixXd zero =
+      Eigen::MatrixXd::Zero(result.numVars, result.numVars);
+  result.fluxJacobianX.assign(numPoints, zero);
+  result.fluxJacobianY.assign(numPoints, zero);
+  result.diagonalInverse.assign(numPoints, zero);
+  result.localCouplings.resize(numPoints);
+  result.remoteCouplings.resize(numPoints);
+  result.pseudoTimeSteps.assign(numPoints, 0.0);
+
+  const double unitParabolicDt =
+      solver.estimateParabolicDt(adaptiveState, 1.0);
+  if (!(unitParabolicDt > 0.0) && !std::isinf(unitParabolicDt)) {
+    throw std::runtime_error(
+        "Adaptive Navier-Stokes LU-SGS produced an invalid unit "
+        "parabolic time step.");
+  }
+  const double parabolicRate =
+      std::isfinite(unitParabolicDt) ? 1.0 / unitParabolicDt : 0.0;
+  const double spectralScale =
+      static_cast<double>(2 * reference.degree() + 1);
+  for (int element = 0; element < result.numElements; ++element) {
+    for (int node = 0; node < result.numNodes; ++node) {
+      const int point = pointIndex(element, node, result.numNodes);
+      const Eigen::VectorXd value = stateAtPoint(state, node, element);
+      result.fluxJacobianX[point] = finiteDifferenceJacobian(
+          [&](const Eigen::VectorXd& perturbed) {
+            return spatial.equation().fluxX(perturbed);
+          },
+          value, options.finiteDifferenceRelativeStep);
+      result.fluxJacobianY[point] = finiteDifferenceJacobian(
+          [&](const Eigen::VectorXd& perturbed) {
+            return spatial.equation().fluxY(perturbed);
+          },
+          value, options.finiteDifferenceRelativeStep);
+
+      const Eigen::Vector2d rDirection(geometry.rx(node, element),
+                                       geometry.ry(node, element));
+      const Eigen::Vector2d sDirection(geometry.sx(node, element),
+                                       geometry.sy(node, element));
+      const double transport =
+          0.5 *
+          (spatial.equation().maxWaveSpeed(
+               value, value, rDirection) +
+           spatial.equation().maxWaveSpeed(
+               value, value, sDirection));
+      if (!(transport > 0.0) || !std::isfinite(transport)) {
+        throw std::runtime_error(
+            "Adaptive Navier-Stokes LU-SGS requires a positive finite "
+            "nodal transport scale.");
+      }
+      const double totalRate =
+          spectralScale * transport + parabolicRate;
+      const double pseudoDt = options.cfl / totalRate;
+      result.pseudoTimeSteps[point] = pseudoDt;
+      result.diagonalInverse[point] =
+          (1.0 / pseudoDt) *
+          Eigen::MatrixXd::Identity(result.numVars, result.numVars);
+    }
+  }
+
+  const Eigen::MatrixXd& derivativeR =
+      reference.differentiationMatrixR();
+  const Eigen::MatrixXd& derivativeS =
+      reference.differentiationMatrixS();
+  for (int element = 0; element < result.numElements; ++element) {
+    for (int rowNode = 0; rowNode < result.numNodes; ++rowNode) {
+      const int rowPoint =
+          pointIndex(element, rowNode, result.numNodes);
+      const Eigen::MatrixXd volumeDiagonal =
+          derivativeR(rowNode, rowNode) *
+              (geometry.rx(rowNode, element) *
+                   result.fluxJacobianX[rowPoint] +
+               geometry.ry(rowNode, element) *
+                   result.fluxJacobianY[rowPoint]) +
+          derivativeS(rowNode, rowNode) *
+              (geometry.sx(rowNode, element) *
+                   result.fluxJacobianX[rowPoint] +
+               geometry.sy(rowNode, element) *
+                   result.fluxJacobianY[rowPoint]);
+      addDiagonalBlock(result, rowPoint, volumeDiagonal);
+    }
+  }
+
+  for (const AdaptiveInterface2D& interface :
+       localMesh.connectivity().interfaces) {
+    if (!directory.owns(interface.primary.cell) ||
+        !directory.owns(interface.secondary.cell)) {
+      continue;
+    }
+    const int primaryElement =
+        directory.localIndex(interface.primary.cell);
+    const int secondaryElement =
+        directory.localIndex(interface.secondary.cell);
+    for (int primaryNode = 0; primaryNode < reference.numFaceNodes();
+         ++primaryNode) {
+      const int secondaryNode = interface.secondaryNodesReversed
+                                    ? reference.numFaceNodes() - 1 -
+                                          primaryNode
+                                    : primaryNode;
+      addAdaptiveInteriorFaceSide(
+          spatial, geometry, options, state, primaryElement,
+          interface.primary.localFace, primaryNode, secondaryElement,
+          interface.secondary.localFace, secondaryNode, result);
+      addAdaptiveInteriorFaceSide(
+          spatial, geometry, options, state, secondaryElement,
+          interface.secondary.localFace, secondaryNode, primaryElement,
+          interface.primary.localFace, primaryNode, result);
+    }
+  }
+
+  for (const AdaptiveBoundaryFace2D& boundary :
+       localMesh.connectivity().boundaryFaces) {
+    if (!directory.owns(boundary.face.cell)) {
+      continue;
+    }
+    const int element = directory.localIndex(boundary.face.cell);
+    for (int localNode = 0; localNode < reference.numFaceNodes();
+         ++localNode) {
+      addAdaptiveBoundaryFaceSide(
+          spatial, geometry, options, state, time, boundary, element,
+          localNode, result);
+    }
+  }
+
+  remoteStates =
+      adaptiveState.traceExchange().exchangeFaceStates(state);
+  if (remoteStates.size() != directory.remoteNeighbors().size()) {
+    throw std::logic_error(
+        "Adaptive Navier-Stokes LU-SGS remote trace count mismatch.");
+  }
+  for (int relationIndex = 0;
+       relationIndex < static_cast<int>(directory.remoteNeighbors().size());
+       ++relationIndex) {
+    const DistributedLeafNeighbor2D& neighbor =
+        directory.remoteNeighbors()[static_cast<std::size_t>(
+            relationIndex)];
+    if (neighbor.relation !=
+        DistributedLeafFaceRelation2D::kConforming) {
+      continue;
+    }
+    const int element = directory.localIndex(neighbor.localFace.cell);
+    for (int localNode = 0; localNode < reference.numFaceNodes();
+         ++localNode) {
+      addAdaptiveRemoteConformingFaceSide(
+          spatial, geometry, options, state,
+          remoteStates[static_cast<std::size_t>(relationIndex)],
+          relationIndex, element, neighbor.localFace.localFace,
+          localNode, result);
+    }
+  }
+
+  for (int point = 0; point < numPoints; ++point) {
+    result.diagonalInverse[point] = invertDiagonalBlock(
+        std::move(result.diagonalInverse[point]),
+        options.minimumDiagonalShift);
+  }
+  return result;
+}
+
+Eigen::MatrixXd adaptiveVolumeCouplingBlock(
+    const OrthonormalLegendre2D& reference,
+    const ElementGeometryCache2D& geometry,
+    const PointBlockLinearization2D& linearization, int element,
+    int rowNode, int columnNode) {
+  const int columnPoint =
+      pointIndex(element, columnNode, linearization.numNodes);
+  return reference.differentiationMatrixR()(rowNode, columnNode) *
+             (geometry.rx(rowNode, element) *
+                  linearization.fluxJacobianX[columnPoint] +
+              geometry.ry(rowNode, element) *
+                  linearization.fluxJacobianY[columnPoint]) +
+         reference.differentiationMatrixS()(rowNode, columnNode) *
+             (geometry.sx(rowNode, element) *
+                  linearization.fluxJacobianX[columnPoint] +
+              geometry.sy(rowNode, element) *
+                  linearization.fluxJacobianY[columnPoint]);
+}
+
+Field2D adaptiveForwardSweep(
+    const OrthonormalLegendre2D& reference,
+    const ElementGeometryCache2D& geometry,
+    const PointBlockLinearization2D& linearization,
+    const Field2D& residual) {
+  Field2D forward(linearization.numVars, linearization.numNodes,
+                  linearization.numElements);
+  forward.setZero();
+  for (int element = 0; element < linearization.numElements; ++element) {
+    for (int rowNode = 0; rowNode < linearization.numNodes; ++rowNode) {
+      const int rowPoint =
+          pointIndex(element, rowNode, linearization.numNodes);
+      Eigen::VectorXd rightHandSide =
+          stateAtPoint(residual, rowNode, element);
+      for (int columnNode = 0; columnNode < rowNode; ++columnNode) {
+        rightHandSide -=
+            adaptiveVolumeCouplingBlock(
+                reference, geometry, linearization, element, rowNode,
+                columnNode) *
+            stateAtPoint(forward, columnNode, element);
+      }
+      for (const LocalPointCoupling2D& coupling :
+           linearization.localCouplings[rowPoint]) {
+        if (coupling.columnPoint >= rowPoint) {
+          continue;
+        }
+        const int columnElement =
+            coupling.columnPoint / linearization.numNodes;
+        const int columnNode =
+            coupling.columnPoint % linearization.numNodes;
+        rightHandSide -=
+            coupling.block *
+            stateAtPoint(forward, columnNode, columnElement);
+      }
+      setPoint(forward, rowNode, element,
+               linearization.diagonalInverse[rowPoint] * rightHandSide);
+    }
+  }
+  return forward;
+}
+
+Field2D adaptiveBackwardSweep(
+    const OrthonormalLegendre2D& reference,
+    const ElementGeometryCache2D& geometry,
+    const PointBlockLinearization2D& linearization,
+    const Field2D& forward,
+    const std::vector<Eigen::MatrixXd>& remoteForward) {
+  Field2D correction = forward;
+  for (int element = linearization.numElements - 1; element >= 0;
+       --element) {
+    for (int rowNode = linearization.numNodes - 1; rowNode >= 0;
+         --rowNode) {
+      const int rowPoint =
+          pointIndex(element, rowNode, linearization.numNodes);
+      Eigen::VectorXd upperAction =
+          Eigen::VectorXd::Zero(linearization.numVars);
+      for (int columnNode = rowNode + 1;
+           columnNode < linearization.numNodes; ++columnNode) {
+        upperAction +=
+            adaptiveVolumeCouplingBlock(
+                reference, geometry, linearization, element, rowNode,
+                columnNode) *
+            stateAtPoint(correction, columnNode, element);
+      }
+      for (const LocalPointCoupling2D& coupling :
+           linearization.localCouplings[rowPoint]) {
+        if (coupling.columnPoint <= rowPoint) {
+          continue;
+        }
+        const int columnElement =
+            coupling.columnPoint / linearization.numNodes;
+        const int columnNode =
+            coupling.columnPoint % linearization.numNodes;
+        upperAction +=
+            coupling.block *
+            stateAtPoint(correction, columnNode, columnElement);
+      }
+      for (const RemotePointCoupling2D& coupling :
+           linearization.remoteCouplings[rowPoint]) {
+        if (coupling.interfaceIndex < 0 ||
+            coupling.interfaceIndex >=
+                static_cast<int>(remoteForward.size())) {
+          throw std::logic_error(
+              "Adaptive Navier-Stokes LU-SGS backward sweep is missing "
+              "a remote forward value.");
+        }
+        upperAction +=
+            coupling.block *
+            remoteForward[static_cast<std::size_t>(
+                              coupling.interfaceIndex)]
+                .row(coupling.localFaceNode)
+                .transpose();
+      }
+      const Eigen::VectorXd value =
+          stateAtPoint(forward, rowNode, element) -
+          linearization.diagonalInverse[rowPoint] * upperAction;
+      setPoint(correction, rowNode, element, value);
+    }
+  }
+  return correction;
+}
+
+LUSGSIterationResult2D applyAdaptiveCorrection(
+    const DistributedAdaptiveDGSolver2D& solver,
+    DistributedAdaptiveAMRState2D& adaptiveState,
+    const Field2D& correction,
+    const PointBlockLinearization2D& linearization,
+    const LUSGSOptions2D& options) {
+  const Field2D& state = adaptiveState.localSolution();
+  double relaxation = options.relaxation;
+  bool accepted = false;
+  for (int backtrack = 0; backtrack <= options.maximumBacktracks;
+       ++backtrack) {
+    const bool localAccepted = locallyAdmissible(
+        state, correction, relaxation, options.stateIsAdmissible);
+    accepted =
+        mpiAllReduceMin(
+            localAccepted ? 1.0 : 0.0, solver.communicator()) >
+        0.5;
+    if (accepted) {
+      break;
+    }
+    relaxation *= 0.5;
+  }
+  if (!accepted) {
+    throw std::runtime_error(
+        "Adaptive Navier-Stokes LU-SGS could not find an admissible "
+        "relaxed correction.");
+  }
+
+  Field2D updated = state;
+  double localMaximumCorrection = 0.0;
+  for (int variable = 0; variable < updated.numVars(); ++variable) {
+    if (updated.numElements() > 0) {
+      localMaximumCorrection =
+          std::max(localMaximumCorrection,
+                   correction.var(variable).cwiseAbs().maxCoeff());
+    }
+    updated.var(variable) +=
+        relaxation * correction.var(variable);
+  }
+  solver.stageHook().apply(
+      solver.spatialOperator(), updated,
+      adaptiveState.localMesh().ownedGeometry(),
+      adaptiveState.directory());
+  if (!locallyAdmissible(
+          updated, Field2D::zerosLike(updated), 0.0,
+          options.stateIsAdmissible)) {
+    throw std::runtime_error(
+        "Adaptive Navier-Stokes LU-SGS stage hook produced an "
+        "inadmissible state.");
+  }
+  adaptiveState.localSolution() = std::move(updated);
+
+  double localMinimumDt = std::numeric_limits<double>::infinity();
+  double localMaximumDt = 0.0;
+  for (double pseudoDt : linearization.pseudoTimeSteps) {
+    localMinimumDt = std::min(localMinimumDt, pseudoDt);
+    localMaximumDt = std::max(localMaximumDt, pseudoDt);
+  }
+  LUSGSIterationResult2D result;
+  result.cfl = options.cfl;
+  result.minimumLocalPseudoTimeStep =
+      mpiAllReduceMin(localMinimumDt, solver.communicator());
+  result.maximumLocalPseudoTimeStep =
+      mpiAllReduceMax(localMaximumDt, solver.communicator());
+  result.appliedRelaxation = relaxation;
+  result.maximumAbsoluteCorrection =
+      relaxation *
+      mpiAllReduceMax(localMaximumCorrection, solver.communicator());
+  return result;
+}
+
 }  // namespace
 
 LUSGSSteadySolver2D::LUSGSSteadySolver2D(
@@ -720,6 +1271,62 @@ LUSGSSteadySolver2D::iterateWithMPIInterfaceFaces(
       spatialOperator(), linearization, forward, &remoteForward);
   return applyCorrection(state, correction, linearization, options_,
                          exchangeCache.communicator(), true);
+}
+
+DistributedAdaptiveNavierStokesLUSGSSteadySolver2D::
+    DistributedAdaptiveNavierStokesLUSGSSteadySolver2D(
+        const DistributedAdaptiveDGSolver2D& solver,
+        LUSGSOptions2D options)
+    : solver_(&solver), options_(std::move(options)) {
+  validateOptions(options_);
+  if (!solver_->hasParabolicOperator()) {
+    throw std::invalid_argument(
+        "Distributed adaptive Navier-Stokes LU-SGS requires a "
+        "parabolic operator.");
+  }
+}
+
+void DistributedAdaptiveNavierStokesLUSGSSteadySolver2D::setCfl(
+    double cfl) {
+  LUSGSOptions2D candidate = options_;
+  candidate.cfl = cfl;
+  validateOptions(candidate);
+  options_.cfl = cfl;
+}
+
+void DistributedAdaptiveNavierStokesLUSGSSteadySolver2D::setRelaxation(
+    double relaxation) {
+  LUSGSOptions2D candidate = options_;
+  candidate.relaxation = relaxation;
+  validateOptions(candidate);
+  options_.relaxation = relaxation;
+}
+
+LUSGSIterationResult2D
+DistributedAdaptiveNavierStokesLUSGSSteadySolver2D::iterate(
+    DistributedAdaptiveAMRState2D& state, double pseudoTime,
+    std::size_t attemptedIteration) const {
+  validateAdaptiveStateShape(solver(), state);
+  const Field2D residual = solver().computeNavierStokesRHS(
+      state, pseudoTime,
+      AdaptiveRHSContext2D{
+          "Adaptive Navier-Stokes LU-SGS residual",
+          attemptedIteration});
+  std::vector<Eigen::MatrixXd> remoteStates;
+  const PointBlockLinearization2D linearization =
+      buildAdaptiveNavierStokesLinearization(
+          solver(), state, options_, pseudoTime, remoteStates);
+  const Field2D forward = adaptiveForwardSweep(
+      solver().spatialOperator().reference(),
+      state.localMesh().ownedGeometry(), linearization, residual);
+  const std::vector<Eigen::MatrixXd> remoteForward =
+      state.traceExchange().exchangeFaceStates(forward);
+  const Field2D correction = adaptiveBackwardSweep(
+      solver().spatialOperator().reference(),
+      state.localMesh().ownedGeometry(), linearization, forward,
+      remoteForward);
+  return applyAdaptiveCorrection(
+      solver(), state, correction, linearization, options_);
 }
 
 }  // namespace dgsem

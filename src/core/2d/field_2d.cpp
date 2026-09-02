@@ -57,6 +57,9 @@ void Field2D::assertCompatible(const Field2D& other, const char* context) const 
 }
 
 Field2D Field2D::zerosLike(const Field2D& other) {
+  if (other.empty()) {
+    return {};
+  }
   return Field2D(other.numVars_, other.numNodesPerElement_, other.numElements_);
 }
 

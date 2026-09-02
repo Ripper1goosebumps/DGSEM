@@ -1,6 +1,7 @@
 build/
 build_*/
 docs/results/
+output/
 *.o
 *.a
 *.dSYM/
@@ -9,4 +10,5 @@ docs/results/
 .matplotlib-cache/
 __pycache__/
 *.py[cod]
+scripts/fontconfig_cjk_qa.conf
 tmp/

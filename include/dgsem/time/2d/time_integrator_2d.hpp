@@ -215,6 +215,8 @@ struct RDPK3SpFSAL49Options2D {
   double minFactor = 0.2;
   double maxFactor = 5.0;
   int maxAttempts = 20;
+
+  void validate() const;
 };
 
 struct RDPK3SpFSAL49StepResult2D {

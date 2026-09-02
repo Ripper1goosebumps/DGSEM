@@ -40,6 +40,39 @@ class SupersonicOutflowEulerBoundary2D final : public HyperbolicBoundaryConditio
       const Eigen::VectorXd& interiorState, double time) const override;
 };
 
+// Farfield condition for a body-fitted boundary whose outward normal changes
+// along the boundary (for example, an O-grid).  Locally supersonic inflow
+// receives the complete prescribed state, locally supersonic outflow uses the
+// interior state, and locally subsonic portions couple the incoming freestream
+// and outgoing interior acoustic characteristics.  This distinction matters
+// near the top and bottom of a circular farfield even when the total
+// freestream Mach number is greater than one.
+class SupersonicFreestreamEulerBoundary2D final
+    : public HyperbolicBoundaryCondition2D {
+ public:
+  using HyperbolicBoundaryCondition2D::exteriorState;
+
+  explicit SupersonicFreestreamEulerBoundary2D(
+      EulerPrimitiveState2D freestream);
+
+  std::string name() const override {
+    return "EulerSupersonicFreestream2D";
+  }
+  void validateForEquation(
+      const HyperbolicEquation2D& equation) const override;
+  Eigen::VectorXd exteriorState(
+      const HyperbolicEquation2D& equation,
+      const HyperbolicFaceGeometry2D& faceGeometry,
+      const Eigen::VectorXd& interiorState, double time) const override;
+
+  const EulerPrimitiveState2D& freestream() const noexcept {
+    return freestream_;
+  }
+
+ private:
+  EulerPrimitiveState2D freestream_;
+};
+
 class SubsonicInflowEulerBoundary2D final : public HyperbolicBoundaryCondition2D {
  public:
   using HyperbolicBoundaryCondition2D::exteriorState;

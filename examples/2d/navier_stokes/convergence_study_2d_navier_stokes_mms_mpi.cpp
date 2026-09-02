@@ -737,7 +737,9 @@ Eigen::Vector4d nodalState(const dgsem::Field2D& field, int node,
 
 void addSourceField(const dgsem::DGHyperbolicParabolicOperator2D& spatial,
                     dgsem::Field2D& rhs, double timeValue) {
-  const auto& diffusion = spatial.diffusion();
+  const auto& diffusion =
+      dynamic_cast<const dgsem::CompressibleNavierStokesDiffusion2D&>(
+          spatial.diffusion());
 
   for (int element = 0; element < spatial.numElements(); ++element) {
     for (int node = 0; node < spatial.numNodesPerElement(); ++node) {

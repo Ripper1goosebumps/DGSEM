@@ -10,7 +10,7 @@
 #include "dgsem/core/2d/reference_element_2d.hpp"
 #include "dgsem/core/2d/static_local_mesh_2d.hpp"
 #include "dgsem/equations/2d/equation_2d.hpp"
-#include "dgsem/equations/2d/navier_stokes_2d.hpp"
+#include "dgsem/equations/2d/compressible_viscous_diffusion_model_2d.hpp"
 #include "dgsem/operators/2d/parabolic_gradient_2d.hpp"
 #include "dgsem/operators/2d/parabolic_operator_2d.hpp"
 #include "dgsem/operators/2d/spatial_operator_2d.hpp"
@@ -49,7 +49,7 @@ class DGHyperbolicParabolicOperator2D final {
   const HyperbolicEquation2D& equation() const noexcept {
     return hyperbolicOperator_.equation();
   }
-  const CompressibleNavierStokesDiffusion2D& diffusion() const noexcept {
+  const CompressibleViscousDiffusionModel2D& diffusion() const noexcept {
     return parabolicOperator_->diffusion();
   }
 

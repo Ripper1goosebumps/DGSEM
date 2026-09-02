@@ -57,6 +57,23 @@ set(DGSEM1D_CORE_SOURCES
 )
 
 set(DGSEM2D_CORE_SOURCES
+  src/core/2d/amr/adaptive_leaf_data_2d.cpp
+  src/core/2d/amr/adaptive_mpi_trace_exchange_2d.cpp
+  src/core/2d/amr/distributed_amr_boundary_exchange_2d.cpp
+  src/core/2d/amr/amr_controller_constraints_2d.cpp
+  src/core/2d/amr/distributed_amr_analysis_2d.cpp
+  src/core/2d/amr/distributed_adaptive_mesh_storage_2d.cpp
+  src/core/2d/amr/distributed_amr_restart_2d.cpp
+  src/core/2d/amr/amr_restart_2d.cpp
+  src/core/2d/amr/amr_transaction_2d.cpp
+  src/core/2d/amr/coarsening_delay_2d.cpp
+  src/core/2d/amr/dgsem_amr_transfer_2d.cpp
+  src/core/2d/amr/distributed_leaf_directory_2d.cpp
+  src/core/2d/amr/distributed_morton_load_balancer_2d.cpp
+  src/core/2d/amr/distributed_two_to_one_balance_2d.cpp
+  src/core/2d/amr/quad_forest_connectivity_2d.cpp
+  src/core/2d/amr/quad_forest_2d.cpp
+  src/core/2d/amr/three_level_amr_controller_2d.cpp
   src/core/2d/reference_element_2d.cpp
   src/core/2d/field_2d.cpp
   src/core/2d/mesh_cache_2d.cpp
@@ -82,6 +99,11 @@ set(DGSEM1D_EQUATION_SOURCES
 set(DGSEM2D_EQUATION_SOURCES
   src/equations/2d/equation_2d.cpp
   src/equations/2d/euler_2d.cpp
+  src/equations/2d/kpp_2d.cpp
+  src/equations/2d/multicomponent_euler_2d.cpp
+  src/equations/2d/multicomponent_transport_2d.cpp
+  src/equations/2d/pressure_equilibrium_multicomponent_euler_2d.cpp
+  src/equations/2d/pressure_equilibrium_multicomponent_navier_stokes_2d.cpp
   src/equations/2d/navier_stokes_2d.cpp
 )
 
@@ -93,6 +115,8 @@ set(DGSEM1D_BOUNDARY_SOURCES
 set(DGSEM2D_BOUNDARY_SOURCES
   src/boundaries/2d/hyperbolic_boundary_2d.cpp
   src/boundaries/2d/euler_boundary_2d.cpp
+  src/boundaries/2d/multicomponent_euler_boundary_2d.cpp
+  src/boundaries/2d/pressure_equilibrium_boundary_2d.cpp
   src/boundaries/2d/parabolic_boundary_2d.cpp
 )
 
@@ -103,10 +127,15 @@ set(DGSEM1D_HYPERBOLIC_SOURCES
 
 set(DGSEM2D_HYPERBOLIC_SOURCES
   src/fluxes/2d/hyperbolic_numerical_flux_2d.cpp
+  src/fluxes/2d/pressure_equilibrium_numerical_flux_2d.cpp
   src/limiters/2d/hyperbolic_limiters_2d.cpp
+  src/limiters/2d/multicomponent_euler_positivity_2d.cpp
+  src/limiters/2d/pressure_equilibrium_positivity_2d.cpp
 )
 
 set(DGSEM2D_INDICATOR_SOURCES
+  src/indicators/2d/amr_indicator_2d.cpp
+  src/indicators/2d/loehner_indicator_2d.cpp
   src/indicators/2d/shock_indicator_2d.cpp
 )
 
@@ -117,21 +146,30 @@ set(DGSEM1D_DISCRETIZATION_SOURCES
 )
 
 set(DGSEM2D_DISCRETIZATION_SOURCES
+  src/operators/2d/adaptive_br1_parabolic_operator_2d.cpp
+  src/operators/2d/adaptive_solver_2d.cpp
+  src/operators/2d/adaptive_spatial_operator_2d.cpp
+  src/operators/2d/pressure_equilibrium_volume_integral_2d.cpp
+  src/operators/2d/distributed_adaptive_solver_2d.cpp
   src/operators/2d/br1_parabolic_operator_2d.cpp
   src/operators/2d/br2_parabolic_operator_2d.cpp
   src/operators/2d/hyperbolic_parabolic_operator_2d.cpp
   src/operators/2d/hyperbolic_parabolic_solver_2d.cpp
   src/operators/2d/parabolic_gradient_2d.cpp
+  src/operators/2d/parabolic_local_kernels_2d.cpp
   src/operators/2d/volume_integral_2d.cpp
   src/operators/2d/spatial_operator_2d.cpp
   src/operators/2d/solver_2d.cpp
 )
 
 set(DGSEM2D_TIME_SOURCES
+  src/time/2d/adaptive_time_integrator_2d.cpp
+  src/time/2d/distributed_adaptive_stage_hook_2d.cpp
   src/time/2d/time_integrator_2d.cpp
 )
 
 set(DGSEM2D_STEADY_SOLVER_SOURCES
+  src/solvers/2d/explicit_lts_solver_2d.cpp
   src/solvers/2d/lusgs_solver_2d.cpp
 )
 
@@ -217,7 +255,24 @@ add_dgsem_example(dgsem2d_euler_isentropic_vortex_surface_flux_comparison
   examples/2d/euler/compare_2d_euler_isentropic_vortex_surface_fluxes.cpp)
 add_dgsem_example(dgsem2d_euler_double_mach_reflection_example
   examples/2d/euler/main_2d_euler_double_mach_reflection.cpp)
+add_dgsem_example(dgsem2d_euler_weak_blast_wave_amr_example
+  examples/2d/euler/main_2d_euler_weak_blast_wave_amr.cpp)
 if (DGSEM_ENABLE_MPI)
+  add_dgsem_example(dgsem2d_kpp_amr_mpi_example
+    examples/2d/scalar/main_2d_kpp_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_weak_blast_wave_amr_mpi_example
+    examples/2d/euler/main_2d_euler_weak_blast_wave_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_multicomponent_helium_bubble_amr_mpi_example
+    examples/2d/euler/main_2d_multicomponent_helium_bubble_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_pressure_equilibrium_helium_bubble_amr_mpi_example
+    examples/2d/euler/main_2d_pressure_equilibrium_helium_bubble_amr_mpi.cpp)
+  add_dgsem_example(
+    dgsem2d_pressure_equilibrium_navier_stokes_helium_bubble_amr_mpi_example
+    examples/2d/navier_stokes/main_2d_pressure_equilibrium_navier_stokes_helium_bubble_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_bagabir_drikakis_shock_bubble_amr_mpi_example
+    examples/2d/euler/main_2d_euler_bagabir_drikakis_shock_bubble_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_rayleigh_taylor_amr_mpi_example
+    examples/2d/euler/main_2d_euler_rayleigh_taylor_amr_mpi.cpp)
   add_dgsem_example(dgsem2d_linear_advection_convergence_mpi
     examples/2d/advection/convergence_study_2d_linear_advection_mpi.cpp)
   add_dgsem_example(dgsem2d_euler_periodic_mpi_example
@@ -256,6 +311,14 @@ if (DGSEM_ENABLE_MPI)
     examples/2d/euler/main_2d_euler_supersonic_vortex_annulus_mpi.cpp)
   add_dgsem_example(dgsem2d_euler_naca0012_mach085_mpi_example
     examples/2d/euler/main_2d_euler_naca0012_mach085_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_naca0012_mach085_amr_mpi_example
+    examples/2d/euler/main_2d_euler_naca0012_mach085_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_naca0012_agard03_mach095_amr_mpi_example
+    examples/2d/euler/main_2d_euler_naca0012_agard03_mach095_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_naca0012_agard04_mach120_amr_mpi_example
+    examples/2d/euler/main_2d_euler_naca0012_agard04_mach120_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_euler_naca0012_agard05_mach120_alpha7_amr_mpi_example
+    examples/2d/euler/main_2d_euler_naca0012_agard05_mach120_alpha7_amr_mpi.cpp)
   add_dgsem_example(dgsem2d_navier_stokes_periodic_mpi_example
     examples/2d/navier_stokes/main_2d_navier_stokes_periodic_mpi.cpp)
   add_dgsem_example(dgsem2d_navier_stokes_couette_mpi_example
@@ -268,6 +331,18 @@ if (DGSEM_ENABLE_MPI)
     examples/2d/navier_stokes/main_2d_navier_stokes_vortex_street_mpi.cpp)
   add_dgsem_example(dgsem2d_navier_stokes_viscous_shock_tube_mpi_example
     examples/2d/navier_stokes/main_2d_navier_stokes_viscous_shock_tube_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_viscous_shock_tube_amr_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_viscous_shock_tube_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_shear_layer_amr_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_shear_layer_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_lid_driven_cavity_amr_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_lid_driven_cavity_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_naca0012_laminar_re5000_amr_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_naca0012_laminar_re5000_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_naca0012_laminar_mach2_re10000_alpha2_amr_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_naca0012_laminar_mach2_re10000_alpha2_amr_mpi.cpp)
+  add_dgsem_example(dgsem2d_navier_stokes_naca0012_laminar_re5000_fixed_mpi_example
+    examples/2d/navier_stokes/main_2d_navier_stokes_naca0012_laminar_re5000_fixed_mpi.cpp)
 endif()
 add_dgsem_example(dgsem2d_euler_imported_hohq_cylinder_example
   examples/2d/euler/main_2d_euler_imported_hohq_cylinder.cpp)
