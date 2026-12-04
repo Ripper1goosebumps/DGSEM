@@ -1,0 +1,118 @@
+foreach(name EXECUTABLE REFERENCE_EXECUTABLE OUTPUT_BASE)
+  if(NOT DEFINED ${name})
+    message(FATAL_ERROR "Missing ${name}")
+  endif()
+endforeach()
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef run_id)
+set(base "${OUTPUT_BASE}/${run_id}")
+execute_process(COMMAND "${REFERENCE_EXECUTABLE}" --cells=64 --intervals=4 --t-end=0.000002
+  "--output-dir=${base}/reference" RESULT_VARIABLE result OUTPUT_VARIABLE log ERROR_VARIABLE error TIMEOUT 30)
+if(NOT "${result}" STREQUAL "0" OR NOT log MATCHES "Final: time = 0.000002,")
+  message(FATAL_ERROR "Reference smoke failed: ${log}\n${error}")
+endif()
+file(READ "${base}/reference/reference_1d.csv" reference)
+if(NOT reference MATCHES "# spherical_implosion_reference_v2" OR NOT reference MATCHES "coarse_shock_radius")
+  message(FATAL_ERROR "Missing independent-reference metadata/coarse-fine output")
+endif()
+set(common "--reference=${base}/reference/reference_1d.csv" --degree=2 --meshes=4 --t-end=0.000002
+  --ray-points=65 --snapshot-intervals=2 --log-interval=1 --vtk=true)
+execute_process(COMMAND ${MPI_LAUNCHER} "${EXECUTABLE}" ${common} "--output-dir=${base}/run"
+  RESULT_VARIABLE result OUTPUT_VARIABLE log ERROR_VARIABLE error TIMEOUT 60)
+if(NOT "${result}" STREQUAL "0" OR NOT log MATCHES "Final: time = 0.000002,"
+    OR log MATCHES "time = [^,\n]*[eE][-+][0-9]")
+  message(FATAL_ERROR "Implosion MPI smoke failed: ${log}\n${error}")
+endif()
+set(directory "${base}/run/k4")
+foreach(index 0000 0001 0002)
+  foreach(kind rays shells)
+    file(STRINGS "${directory}/implosion_${index}_${kind}.csv" rows)
+    list(LENGTH rows count)
+    if(count LESS 2)
+      message(FATAL_ERROR "Empty ${kind} CSV snapshot")
+    endif()
+    if(kind STREQUAL "rays" AND NOT count EQUAL 1691)
+      message(FATAL_ERROR "Missing ray samples")
+    endif()
+    list(GET rows 0 header)
+    string(REGEX REPLACE "[^,]" "" commas "${header}")
+    string(LENGTH "${commas}" columns)
+    list(REMOVE_AT rows 0)
+    foreach(row IN LISTS rows)
+      string(REGEX REPLACE "[^,]" "" commas "${row}")
+      string(LENGTH "${commas}" row_columns)
+      if(NOT row_columns EQUAL columns OR row MATCHES "(^|,)[-+]?(nan|inf)(,|$)")
+        message(FATAL_ERROR "Invalid ${kind} CSV row")
+      endif()
+    endforeach()
+  endforeach()
+endforeach()
+# Exercise the independently selectable full-FV path without large runs.
+execute_process(COMMAND ${MPI_LAUNCHER} "${EXECUTABLE}"
+  "--reference=${base}/reference/reference_1d.csv" --degree=3 --meshes=4 --t-end=0.0000001
+  --volume-mode=full-fv --snapshot-intervals=1 --ray-points=65 --vtk=false "--output-dir=${base}/full_fv"
+  RESULT_VARIABLE result OUTPUT_VARIABLE log ERROR_VARIABLE error TIMEOUT 30)
+if(NOT "${result}" STREQUAL "0" OR NOT log MATCHES "Final: time = 0.0000001,")
+  message(FATAL_ERROR "Full FV smoke failed: ${log}\n${error}")
+endif()
+# Nonzero helium and radial composition/temperature gradients exercise BR1
+# species diffusion and diffusion enthalpy, in addition to pure-air implosion.
+execute_process(COMMAND "${REFERENCE_EXECUTABLE}" --cells=32 --intervals=2 --t-end=0.0000002
+  --problem=smooth-mixture --transport=chapman-enskog --helium-fraction=0.3
+  --composition-amplitude=0.1 --temperature-amplitude=0.05
+  "--output-dir=${base}/mixture_reference" RESULT_VARIABLE result OUTPUT_VARIABLE log ERROR_VARIABLE error TIMEOUT 30)
+if(NOT "${result}" STREQUAL "0")
+  message(FATAL_ERROR "Mixture reference failed: ${log}\n${error}")
+endif()
+execute_process(COMMAND ${MPI_LAUNCHER} "${EXECUTABLE}"
+  "--reference=${base}/mixture_reference/reference_1d.csv" --degree=2 --meshes=4
+  --reference-start=0.00000005 --t-end=0.0000002 --snapshot-intervals=1 --ray-points=65 --vtk=false
+  "--output-dir=${base}/mixture" RESULT_VARIABLE result OUTPUT_VARIABLE log ERROR_VARIABLE error TIMEOUT 30)
+if(NOT "${result}" STREQUAL "0" OR NOT log MATCHES "Transport    : chapman-enskog" OR
+    NOT log MATCHES "Initial: time = 0.00000005," OR NOT log MATCHES "Final: time = 0.0000002,")
+  message(FATAL_ERROR "Mixture NS/pre-evolution smoke failed: ${log}\n${error}")
+endif()
+file(READ "${base}/mixture_reference/reference_fluxes.csv" fluxes)
+if(NOT fluxes MATCHES "diffusion_enthalpy_flux_in_Fv")
+  message(FATAL_ERROR "Missing radial constitutive flux output")
+endif()
+file(READ "${directory}/spherical_implosion_3d_mpi_history.csv" history)
+foreach(column reference_shock_radius radius_spread shock_speed_secant tangential_rms
+    mass_rate_balance energy_rate_balance helium_partial_density_max positivity_failed
+    elapsed_time dt_parabolic Y_He_rms_error theta_rms_error core_pressure_mean reference_core_pressure_mean core_total_energy inward_radius outward_radius transport)
+  if(NOT history MATCHES "${column}")
+    message(FATAL_ERROR "Missing history field ${column}")
+  endif()
+endforeach()
+foreach(index 0000 0002)
+  file(READ "${directory}/implosion_${index}.pvtu" pvtu)
+  string(REGEX MATCHALL "<Piece Source=\"[^\"]+\"" pieces "${pvtu}")
+  list(LENGTH pieces count)
+  if(NOT count EQUAL RANKS)
+    message(FATAL_ERROR "Wrong VTU piece count")
+  endif()
+  foreach(field density radial_velocity pressure temperature tangential_speed radius alpha theta pressure_minus_reference Y_He rho_air rho_helium)
+    if(NOT pvtu MATCHES "Name=\"${field}\"")
+      message(FATAL_ERROR "Missing VTK field ${field}")
+    endif()
+  endforeach()
+  foreach(piece IN LISTS pieces)
+    string(REGEX MATCH "Source=\"([^\"]+)\"" ignored "${piece}")
+    file(READ "${directory}/${CMAKE_MATCH_1}" prefix LIMIT 8192)
+    if(NOT prefix MATCHES "format=\"appended\"" OR NOT prefix MATCHES "Name=\"TimeValue\"")
+      message(FATAL_ERROR "Expected binary/time-tagged VTU piece")
+    endif()
+  endforeach()
+endforeach()
+# A missing/corrupt rank-zero input must fail collectively rather than hang.
+file(WRITE "${base}/broken.csv" "# spherical_implosion_reference_v1\n")
+execute_process(COMMAND ${MPI_LAUNCHER} "${EXECUTABLE}" "--reference=${base}/broken.csv"
+  "--output-dir=${base}/invalid" RESULT_VARIABLE result OUTPUT_VARIABLE log ERROR_VARIABLE error TIMEOUT 15)
+if("${result}" STREQUAL "0" OR NOT error MATCHES "read spherical reference")
+  message(FATAL_ERROR "Invalid reference did not fail collectively: ${error}")
+endif()
+execute_process(COMMAND ${MPI_LAUNCHER} "${EXECUTABLE}" "--reference=${base}/reference/reference_1d.csv"
+  --t-end=0.000003 "--output-dir=${base}/invalid" RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error TIMEOUT 15)
+if("${result}" STREQUAL "0" OR NOT error MATCHES "coverage")
+  message(FATAL_ERROR "Reference time extrapolation was accepted: ${error}")
+endif()
+message(STATUS "Independent reference / MPI history / rays / shells / PVTU / collective failures verified")

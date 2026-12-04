@@ -1,0 +1,118 @@
+cmake_minimum_required(VERSION 3.16)
+if(NOT DEFINED EXECUTABLE OR NOT DEFINED OUTPUT_BASE)
+  message(FATAL_ERROR "Missing crossing executable/output directory")
+endif()
+set(command "${EXECUTABLE}")
+if(DEFINED MPIEXEC_EXEC AND NOT MPIEXEC_EXEC STREQUAL "")
+  set(command "${MPIEXEC_EXEC}" "${MPI_NP_FLAG}" 3 "${EXECUTABLE}")
+endif()
+# Four tiny N=3 tests: both transitions for each physical problem, all axes,
+# real motion through the interface and accepted-step coarsening/refinement.
+foreach(case RANGE 0 3)
+  set(start 0.49999)
+  set(direction forward)
+  set(low 0.5)
+  set(high 1)
+  set(transition "level 0 -> 1")
+  set(problem contact)
+  set(axis x)
+  if(case EQUAL 1)
+    set(start 0.50001)
+    set(direction reverse)
+    set(axis z)
+    set(transition "level 1 -> 0")
+  elseif(case EQUAL 2)
+    set(problem shock)
+    set(start 0.49)
+    set(axis y)
+    set(low 0)
+    set(high 0.5)
+    set(transition "level 1 -> 0")
+  elseif(case EQUAL 3)
+    set(problem shock)
+    set(start 0.51)
+    set(direction reverse)
+    set(low 0)
+    set(high 0.5)
+  endif()
+  set(output "${OUTPUT_BASE}/${case}")
+  file(REMOVE_RECURSE "${output}")
+  execute_process(COMMAND ${command} "--problem=${problem}" "--axis=${axis}"
+    "--direction=${direction}" "--wave-start=${start}"
+    "--fine-low=${low}" "--fine-high=${high}" --mesh-path=all
+    --degree=3 --meshes=4 --transverse-elements=1 --profile-points=64
+    --t-end=0.005 --outputs=2 --amr-events=4 --amr-amplitude=0.25 --vtk=1
+    "--output=${output}" RESULT_VARIABLE status OUTPUT_VARIABLE log
+    ERROR_VARIABLE error TIMEOUT 40)
+  if(NOT status EQUAL 0)
+    message(FATAL_ERROR "Crossing ${case} smoke failed: ${error}\n${log}")
+  endif()
+  if(NOT log MATCHES "time = 0.00500000" OR NOT log MATCHES "${transition}"
+      OR NOT log MATCHES "coarsened = 1" OR NOT log MATCHES "refined = 1")
+    message(FATAL_ERROR "Incomplete crossing/transfer exercise: ${log}")
+  endif()
+  foreach(path uniform fixed dynamic)
+    set(directory "${output}/${problem}/${path}/k4")
+    file(STRINGS "${directory}/history.csv" history)
+    list(GET history 0 header)
+    list(GET history -1 final)
+    if(NOT final MATCHES "^0.005000000000,")
+      message(FATAL_ERROR "Missing final CSV row")
+    endif()
+    string(REPLACE "," ";" columns "${header}")
+    list(LENGTH columns column_count)
+    foreach(row IN LISTS history)
+      string(REPLACE "," ";" cells "${row}")
+      list(LENGTH cells count)
+      if(NOT count EQUAL column_count)
+        message(FATAL_ERROR "Inconsistent CSV columns: ${row}")
+      endif()
+    endforeach()
+    foreach(field position_error mass_budget_error energy_budget_error
+        transfer_change_max temperature_min profile_pressure_span rejected_attempts)
+      list(FIND columns "${field}" index)
+      if(index LESS 0)
+        message(FATAL_ERROR "Missing crossing diagnostic ${field}")
+      endif()
+    endforeach()
+    file(READ "${directory}/initial.pvtu" initial)
+    file(READ "${directory}/final.pvtu" final_vtk)
+    if(NOT initial MATCHES "PUnstructuredGrid" OR NOT final_vtk MATCHES "PUnstructuredGrid")
+      message(FATAL_ERROR "Missing initial/final PVTU")
+    endif()
+    file(STRINGS "${directory}/profiles.csv" profiles)
+    list(LENGTH profiles profile_count)
+    if(profile_count LESS 193)
+      message(FATAL_ERROR "Missing repeated numerical/exact profiles")
+    endif()
+  endforeach()
+  file(READ "${output}/${problem}/fixed/k4/events.csv" fixed_events)
+  file(READ "${output}/${problem}/dynamic/k4/events.csv" dynamic_events)
+  if(NOT fixed_events MATCHES "reference_crossing" OR NOT dynamic_events MATCHES "mesh_update")
+    message(FATAL_ERROR "Missing physical crossing and adaptation event logs")
+  endif()
+endforeach()
+
+execute_process(COMMAND ${command} --problem=contact --axis=y --mode=dg
+  --mesh-path=fixed --degree=3 --meshes=4 --transverse-elements=1
+  --profile-points=64 --profile-sampling=polynomial --interface-width=0.05
+  --wave-start=0.49999 --t-end=0.0001 --outputs=1
+  "--output=${OUTPUT_BASE}/polynomial"
+  RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE error TIMEOUT 30)
+if(NOT status EQUAL 0 OR NOT log MATCHES "time = 0.00010000")
+  message(FATAL_ERROR "Smooth polynomial profile failed: ${error}\n${log}")
+endif()
+execute_process(COMMAND ${command} --problem=shock --mode=fv --flux=rusanov
+  --mesh-path=uniform-fine --degree=1 --meshes=4 --transverse-elements=1
+  --profile-points=64 --t-end=0.0001 --outputs=1
+  "--output=${OUTPUT_BASE}/fv"
+  RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE error TIMEOUT 30)
+if(NOT status EQUAL 0 OR NOT log MATCHES "time = 0.00010000")
+  message(FATAL_ERROR "Uniform fine/FV/Rusanov control failed: ${error}\n${log}")
+endif()
+execute_process(COMMAND ${command} --meshes=4 --max-leaves=1
+  "--output=${OUTPUT_BASE}/invalid_budget"
+  RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE error TIMEOUT 15)
+if(status EQUAL 0 OR NOT error MATCHES "Initial mesh exceeds --max-leaves")
+  message(FATAL_ERROR "Initial leaf budget was not rejected: ${error}\n${log}")
+endif()
