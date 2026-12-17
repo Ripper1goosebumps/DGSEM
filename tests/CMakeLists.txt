@@ -8,6 +8,79 @@ function(add_dgsem_regression_test target source label)
   set_tests_properties(${target} PROPERTIES LABELS ${label})
 endfunction()
 
+add_dgsem_regression_test(dgsem_test_wu_mirror_perturbation_3d
+  ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/3d/wu_mirror_perturbation_3d.cpp accuracy)
+set_tests_properties(dgsem_test_wu_mirror_perturbation_3d PROPERTIES TIMEOUT 60 LABELS "accuracy;amr")
+
+add_dgsem_regression_test(dgsem_test_wu_symmetry_3d
+  ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/3d/wu_symmetry_3d.cpp accuracy)
+set_tests_properties(dgsem_test_wu_symmetry_3d PROPERTIES TIMEOUT 120 LABELS "accuracy;amr")
+if(DGSEM_ENABLE_MPI)
+  add_test(NAME dgsem_test_wu_symmetry_3d_mpi COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 3
+    $<TARGET_FILE:dgsem_test_wu_symmetry_3d>)
+  set_tests_properties(dgsem_test_wu_symmetry_3d_mpi PROPERTIES TIMEOUT 120 LABELS "accuracy;amr;mpi")
+endif()
+
+add_dgsem_regression_test(dgsem_test_wu_implosion_diagnostics_3d
+  ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/3d/wu_implosion_diagnostics_3d.cpp accuracy)
+set_tests_properties(dgsem_test_wu_implosion_diagnostics_3d PROPERTIES TIMEOUT 60 LABELS "accuracy;amr")
+add_test(NAME dgsem_test_wu_implosion_comparison_3d_smoke COMMAND ${CMAKE_COMMAND}
+  "-DEXECUTABLE=$<TARGET_FILE:dgsem3d_wu_air_sf6_implosion_octant_amr_mpi>"
+  "-DOUTPUT_BASE=${CMAKE_CURRENT_BINARY_DIR}/wu_comparison_smoke"
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/common/3d/verify_wu_implosion_comparison_3d.cmake)
+set_tests_properties(dgsem_test_wu_implosion_comparison_3d_smoke PROPERTIES TIMEOUT 180 LABELS "accuracy;amr;smoke")
+if(DGSEM_ENABLE_MPI)
+  add_test(NAME dgsem_test_wu_implosion_diagnostics_3d_mpi COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 3
+    $<TARGET_FILE:dgsem_test_wu_implosion_diagnostics_3d>)
+  set_tests_properties(dgsem_test_wu_implosion_diagnostics_3d_mpi PROPERTIES TIMEOUT 60 LABELS "accuracy;amr;mpi")
+  add_test(NAME dgsem_test_wu_implosion_comparison_3d_mpi_smoke COMMAND ${CMAKE_COMMAND}
+    "-DEXECUTABLE=$<TARGET_FILE:dgsem3d_wu_air_sf6_implosion_octant_amr_mpi>"
+    "-DOUTPUT_BASE=${CMAKE_CURRENT_BINARY_DIR}/wu_comparison_mpi_smoke"
+    "-DMPIEXEC_EXEC=${MPIEXEC_EXECUTABLE}" "-DMPI_NP_FLAG=${MPIEXEC_NUMPROC_FLAG}"
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/common/3d/verify_wu_implosion_comparison_3d.cmake)
+  set_tests_properties(dgsem_test_wu_implosion_comparison_3d_mpi_smoke PROPERTIES TIMEOUT 180 LABELS "accuracy;amr;mpi;smoke")
+endif()
+
+add_dgsem_regression_test(dgsem_test_stretched_buffer_3d
+  ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/3d/stretched_buffer_3d.cpp accuracy)
+set_tests_properties(dgsem_test_stretched_buffer_3d PROPERTIES TIMEOUT 120 LABELS "accuracy;amr")
+add_test(NAME dgsem_test_stretched_buffer_3d_smoke COMMAND ${CMAKE_COMMAND}
+  "-DEXECUTABLE=$<TARGET_FILE:dgsem3d_wu_stretched_buffer_mpi>"
+  "-DOUTPUT_BASE=${CMAKE_CURRENT_BINARY_DIR}/wu_buffer_smoke"
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/common/3d/verify_wu_buffer_output_3d.cmake)
+set_tests_properties(dgsem_test_stretched_buffer_3d_smoke PROPERTIES TIMEOUT 180 LABELS "accuracy;amr;smoke")
+if(DGSEM_ENABLE_MPI)
+  add_test(NAME dgsem_test_stretched_buffer_3d_mpi COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 3
+    $<TARGET_FILE:dgsem_test_stretched_buffer_3d>)
+  set_tests_properties(dgsem_test_stretched_buffer_3d_mpi PROPERTIES TIMEOUT 120 LABELS "accuracy;amr;mpi")
+  add_test(NAME dgsem_test_stretched_buffer_3d_mpi_smoke COMMAND ${CMAKE_COMMAND}
+    "-DEXECUTABLE=$<TARGET_FILE:dgsem3d_wu_stretched_buffer_mpi>"
+    "-DOUTPUT_BASE=${CMAKE_CURRENT_BINARY_DIR}/wu_buffer_mpi_smoke"
+    "-DMPIEXEC_EXEC=${MPIEXEC_EXECUTABLE}" "-DMPI_NP_FLAG=${MPIEXEC_NUMPROC_FLAG}"
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/common/3d/verify_wu_buffer_output_3d.cmake)
+  set_tests_properties(dgsem_test_stretched_buffer_3d_mpi_smoke PROPERTIES TIMEOUT 180 LABELS "accuracy;amr;mpi;smoke")
+endif()
+
+add_dgsem_regression_test(dgsem_test_wu_full_sphere_3d
+  ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/3d/wu_full_sphere_3d.cpp accuracy)
+set_tests_properties(dgsem_test_wu_full_sphere_3d PROPERTIES TIMEOUT 100 LABELS "accuracy;amr")
+add_test(NAME dgsem_test_wu_full_sphere_3d_smoke COMMAND ${CMAKE_COMMAND}
+  "-DEXECUTABLE=$<TARGET_FILE:dgsem3d_wu_air_sf6_implosion_full_mpi>"
+  "-DOUTPUT_BASE=${CMAKE_CURRENT_BINARY_DIR}/wu_sf6_full_smoke"
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/common/3d/verify_wu_full_sphere_3d.cmake)
+set_tests_properties(dgsem_test_wu_full_sphere_3d_smoke PROPERTIES TIMEOUT 180 LABELS "accuracy;amr;smoke")
+if(DGSEM_ENABLE_MPI)
+  add_test(NAME dgsem_test_wu_full_sphere_3d_mpi COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 3
+    $<TARGET_FILE:dgsem_test_wu_full_sphere_3d>)
+  set_tests_properties(dgsem_test_wu_full_sphere_3d_mpi PROPERTIES TIMEOUT 100 LABELS "accuracy;amr;mpi")
+  add_test(NAME dgsem_test_wu_full_sphere_3d_mpi_smoke COMMAND ${CMAKE_COMMAND}
+    "-DEXECUTABLE=$<TARGET_FILE:dgsem3d_wu_air_sf6_implosion_full_mpi>"
+    "-DOUTPUT_BASE=${CMAKE_CURRENT_BINARY_DIR}/wu_sf6_full_mpi_smoke"
+    "-DMPIEXEC_EXEC=${MPIEXEC_EXECUTABLE}" "-DMPI_NP_FLAG=${MPIEXEC_NUMPROC_FLAG}"
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/common/3d/verify_wu_full_sphere_3d.cmake)
+  set_tests_properties(dgsem_test_wu_full_sphere_3d_mpi_smoke PROPERTIES TIMEOUT 180 LABELS "accuracy;amr;mpi;smoke")
+endif()
+
 add_dgsem_regression_test(dgsem_test_wu_air_sf6_implosion_3d
   ${CMAKE_CURRENT_SOURCE_DIR}/accuracy/3d/wu_air_sf6_implosion_3d.cpp accuracy)
 set_tests_properties(dgsem_test_wu_air_sf6_implosion_3d PROPERTIES TIMEOUT 100 LABELS "accuracy;amr")

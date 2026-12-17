@@ -8,6 +8,7 @@ rays; do not replace the adaptive mesh with a fictitious uniform solution.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -93,6 +94,7 @@ class Sampler:
     """Positive half-open leaf lookup and convex interpolation of native nodes."""
     def __init__(self,run,owner,lower,width,fields,ids):
         self.run,self.owner,self.lower,self.width,self.fields,self.ids = run,owner,lower,width,fields,ids
+        self.identity_lookup = None
 
     def locate(self,points):
         mesh = self.run.mesh
@@ -102,8 +104,28 @@ class Sampler:
         cells = np.clip(np.floor(logical).astype(int),0,mesh.counts-1)
         return self.owner[cells[:,2],cells[:,1],cells[:,0]]
 
-    def sample(self,points,names,overrides=None):
-        e = self.locate(points); local = np.clip((points-self.lower[e])/self.width[e,None],0,1)
+    def recorded_elements(self,points,frame):
+        """Retain the CSV's explicitly recorded DG trace at roundoff-level faces."""
+        e = self.locate(points); different = np.zeros(len(points),bool)
+        for q in IDENTITY: different |= frame[q].to_numpy() != self.ids[q][e]
+        if different.any():
+            if self.identity_lookup is None:
+                self.identity_lookup = {tuple(v):i for i,v in enumerate(zip(*(self.ids[q] for q in IDENTITY[:3])))}
+            for i in np.flatnonzero(different):
+                key = tuple(int(frame[q].iloc[i]) for q in IDENTITY[:3])
+                if key not in self.identity_lookup: raise ValueError('CSV refers to an absent leaf')
+                e[i] = self.identity_lookup[key]
+            delta = points[different]-self.lower[e[different]]; width = self.width[e[different],None]
+            if np.any(delta < -2e-13) or np.any(delta > width+2e-13): raise ValueError('CSV owner does not contain its sample')
+            distance = np.minimum(abs(delta),abs(delta-width)).min(axis=1)
+            if np.any(distance > 2e-13): raise ValueError('CSV ownership differs away from a leaf face')
+        for q in IDENTITY:
+            if not np.array_equal(frame[q].to_numpy(),self.ids[q][e]): raise ValueError('CSV recorded owner mismatch: '+q)
+        return e,int(different.sum())
+
+    def sample(self,points,names,overrides=None,elements=None):
+        e = self.locate(points) if elements is None else elements
+        local = np.clip((points-self.lower[e])/self.width[e,None],0,1)
         nodes = self.run.mesh.nodes; low = np.clip(np.searchsorted(nodes,local,side='right')-1,0,len(nodes)-2)
         fraction = (local-nodes[low])/(nodes[low+1]-nodes[low])
         answer = {q:np.zeros(len(points)) for q in names}
@@ -124,7 +146,7 @@ def read_volume(run,row):
     ranks = int(run.h.mpi_ranks.iloc[0])
     if len(pieces) != ranks or len({p.get('Source') for p in pieces}) != ranks: raise ValueError('PVTU piece inventory mismatch')
     quad0 = np.einsum('i,j,k->kji',m['weights'],m['weights'],m['weights'])/8
-    for entry in pieces:
+    for piece_index,entry in enumerate(pieces,1):
         path = run.folder/entry.get('Source'); c,f,identity,time,revision = adaptive.read_shard(path,m,FIELDS)
         if abs(time-row.time) > 1e-15 or revision != row.mesh_revision: raise ValueError('VTU clock/revision mismatch')
         lo,ww,fine = adaptive.leaf_geometry(c,identity,m); end = begin+len(c)
@@ -155,6 +177,7 @@ def read_volume(run,row):
             integral += [float(np.sum(q*quad)) for q in conserved]
             centroid += np.sum((quad*f['rho_helium'])[...,None]*c,axis=(0,1,2,3)); mole += float(np.sum(quad*f['X_He']))
         begin = end
+        if piece_index%128==0:print(f'  {row.stem}: {piece_index}/{ranks} owned MPI pieces checked',flush=True)
     if begin != count or len(seen) != count or np.any(owner < 0): raise ValueError('Incomplete leaf cover')
     hist = run.h.loc[abs(run.h.time-row.time) < 1e-15].iloc[0]
     counts = np.bincount(ids['level'],minlength=m['max_level']+1)
@@ -204,9 +227,8 @@ def csv_plane(sampler,row,angle):
     if not np.allclose(d.time,row.time,atol=1e-15,rtol=0) or not np.allclose(d.tau,row.tau,atol=1e-5,rtol=0) or not np.all(d.mesh_revision == row.mesh_revision): raise ValueError('CSV clock/revision mismatch')
     points = d[['x','y','z']].to_numpy(); fields = [q for q in PLANE_FIELDS if q != 'vorticity_normal']
     fields += ['vorticity_y','vorticity_z']
-    actual,e = sampler.sample(points,fields)
-    for q in IDENTITY:
-        if not np.array_equal(d[q].to_numpy(),sampler.ids[q][e]): raise ValueError('CSV half-open leaf ownership mismatch: '+q)
+    elements,face_choices = sampler.recorded_elements(points,d)
+    actual,e = sampler.sample(points,fields,elements=elements)
     a = np.deg2rad(angle); actual['vorticity_normal'] = -np.sin(a)*actual['vorticity_y']+np.cos(a)*actual['vorticity_z']
     errors = {}
     for q in PLANE_FIELDS:
@@ -216,7 +238,9 @@ def csv_plane(sampler,row,angle):
     x,r = d.x.to_numpy().reshape(nr,nx)[0],d.r.to_numpy().reshape(nr,nx)[:,0]
     values = {q:d[q].to_numpy().reshape(nr,nx) for q in PLANE_FIELDS}
     values['level'] = d.level.to_numpy().reshape(nr,nx)
-    return old.Plane(x,r,values),dict(angle_degrees=angle,points=len(d),ownership_matches=True,field_absolute_errors=errors)
+    return old.Plane(x,r,values),dict(angle_degrees=angle,points=len(d),ownership_matches=True,
+                                    ownership='Explicit recorded leaf IDs; face-roundoff choices retained',
+                                    roundoff_face_choices=face_choices,field_absolute_errors=errors)
 
 
 def rotated_plane(sampler,reference):
@@ -231,12 +255,11 @@ def rotated_plane(sampler,reference):
 
 def verify_axis_csv(sampler,row):
     d = pd.read_csv(sampler.run.folder/(row.stem+'_axis.csv'),float_precision='round_trip')
-    v,e = sampler.sample(d[['x','y','z']].to_numpy(),old.AXIS_FIELDS)
-    for q in IDENTITY:
-        if not np.array_equal(d[q],sampler.ids[q][e]): raise ValueError('Axis CSV owner mismatch')
+    points=d[['x','y','z']].to_numpy();elements,face_choices=sampler.recorded_elements(points,d)
+    v,e = sampler.sample(points,old.AXIS_FIELDS,elements=elements)
     for q in old.AXIS_FIELDS:
         if np.max(abs(v[q]-d[q])) > 2e-9*max(float(abs(d[q]).max()),1.): raise ValueError('Axis CSV field mismatch: '+q)
-    return dict(points=len(d),owner_and_fields_match=True)
+    return dict(points=len(d),owner_and_fields_match=True,roundoff_face_choices=face_choices)
 
 
 def raycast(sampler,view,steps):
@@ -377,10 +400,50 @@ def density_diagnostics(samples,run):
     return dict(incident_speed_m_s=run.speed,pressure_level_Pa=level,reference='Same-frame outer-band mean; not an independent no-bubble solution')
 
 
+def cache_identity(run,row,args):
+    digest=hashlib.sha256(b'planar-amr-derived-cache-v2-recorded-traces')
+    for name in ['run_parameters.txt',old.MANIFEST,'planar_shock_bubble_amr_3d_mpi_history.csv',row.stem+'.pvtu']:
+        digest.update((run.folder/name).read_bytes())
+    paths=[run.folder/p.get('Source') for p in ET.parse(run.folder/(row.stem+'.pvtu')).getroot().findall('.//Piece')]
+    paths.extend([run.folder/(row.stem+'_axis.csv'),*(run.folder/f'{row.stem}_slice_{a}.csv' for a in [0,45,90,135])])
+    for path in paths:
+        stat=path.stat();digest.update(f'{path.name}:{stat.st_size}:{stat.st_mtime_ns}\n'.encode())
+    digest.update(json.dumps(dict(pixels=args.volume_pixels,steps=args.ray_steps,skip_volume=args.skip_volume),sort_keys=True).encode())
+    return digest.hexdigest()
+
+
+def save_sample_cache(path,fingerprint,sample,report,edges,image,closeup):
+    payload=dict(fingerprint=fingerprint,report=json.dumps(report),edges=edges,axis_columns=np.asarray(sample.profile.columns,dtype=str),
+                 plane_names=np.asarray(list(sample.planes),dtype=str),has_volume=image is not None,has_closeup=closeup is not None)
+    for q in sample.profile:payload['axis_'+q]=sample.profile[q].to_numpy()
+    for name,plane in sample.planes.items():
+        payload[name+'_x']=plane.x;payload[name+'_r']=plane.r;payload[name+'_fields']=np.asarray(list(plane.values),dtype=str)
+        for q,value in plane.values.items():payload[name+'_field_'+q]=value
+    if image is not None:payload.update(volume_colour=image[0],volume_transmittance=image[1])
+    if closeup is not None:payload.update(closeup_colour=closeup[0],closeup_transmittance=closeup[1])
+    path.parent.mkdir(parents=True,exist_ok=True);np.savez_compressed(path,**payload)
+
+
+def load_sample_cache(path,fingerprint,row):
+    if not path.exists():return None
+    with np.load(path,allow_pickle=False) as data:
+        if str(data['fingerprint'])!=fingerprint:return None
+        sample=old.Snapshot(row.stem,row.time,row.tau);sample.native=True
+        sample.profile=pd.DataFrame({str(q):data['axis_'+str(q)] for q in data['axis_columns']})
+        for name in data['plane_names']:
+            name=str(name);sample.planes[name]=old.Plane(data[name+'_x'],data[name+'_r'],{str(q):data[name+'_field_'+str(q)] for q in data[name+'_fields']})
+        report=json.loads(str(data['report']));edges=data['edges']
+        image=(data['volume_colour'],data['volume_transmittance']) if bool(data['has_volume']) else None
+        closeup=(data['closeup_colour'],data['closeup_transmittance']) if bool(data['has_closeup']) else None
+    print('Using source-verified postprocessing cache:',row.stem,flush=True)
+    return sample,report,edges,image,closeup
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('run',type=Path);parser.add_argument('--output-dir',type=Path)
     parser.add_argument('--dpi',type=int,default=180);parser.add_argument('--volume-pixels',type=int,default=650);parser.add_argument('--ray-steps',type=int,default=180)
     parser.add_argument('--skip-volume',action='store_true');parser.add_argument('--only-initial-check',action='store_true')
+    parser.add_argument('--cache-dir',type=Path,help='Optional source-verified cache of derived planes, native axis traces and rendered images; never a CFD state')
     args=parser.parse_args();old.configure_plot_style();output=args.output_dir or args.run/'plots';run=load_run(args.run,output,args.dpi)
     if args.dpi < 60 or args.volume_pixels < 200 or args.ray_steps < 30:parser.error('Use dpi>=60, volume-pixels>=200 and ray-steps>=30')
     samples=[];reports=[];edges={};rendered=[];volume_samples=[];volout=output/'volume_rendering';volout.mkdir(exist_ok=True)
@@ -388,22 +451,36 @@ def main():
     rows=list(run.manifest.itertuples(index=False));rows=rows[:1] if args.only_initial_check else rows
     for row in rows:
         if not row.vtk_written:raise ValueError('Native VTK required for this postprocessing portfolio')
-        sampler,report=read_volume(run,row);sample=old.Snapshot(row.stem,row.time,row.tau);sample.native=True;sample.profile=native_axis(sampler)
-        report['axis_csv_check']=verify_axis_csv(sampler,row);report['slice_csv_checks']=[]
-        for angle in [0,45,90,135]:
-            plane,check=csv_plane(sampler,row,angle);report['slice_csv_checks'].append(check)
-            if angle==0:sample.planes['xy']=plane
-            if angle==90:sample.planes['xz']=plane
-        sample.planes['rotated30']=rotated_plane(sampler,sample.planes['xy'])
-        lo,ww=sampler.lower,sampler.width;select=abs(lo[:,2])<1e-12;xy=lo[select,:2];w=ww[select,None]
-        edges[row.stem]=np.stack([xy,xy+np.c_[w[:,0],np.zeros(len(w))],xy+w,xy+np.c_[np.zeros(len(w)),w[:,0]],xy],axis=1)*1e3
-        if not args.skip_volume and any(abs(row.tau-q)<1e-8 for q in old.FIGURE7_TAUS):
-            print('Raycasting actual AMR leaves:',sample.label,flush=True)
-            image=raycast(sampler,view,args.ray_steps);save_volume_frame(image,view,sample,volout,args.dpi);rendered.append(image);volume_samples.append(sample)
-            if abs(row.tau-1.4)<1e-8:
-                close=volume.make_view(run.mesh,round(args.volume_pixels*1.25),downstream=2.4,transverse=2.)
-                volume.plot_closeup(raycast(sampler,close,args.ray_steps),close,sample,volout,args.dpi)
-        reports.append(report);samples.append(sample);del sampler
+        cache_path=args.cache_dir/(row.stem+'.npz') if args.cache_dir else None
+        fingerprint=cache_identity(run,row,args) if cache_path else None
+        cached=load_sample_cache(cache_path,fingerprint,row) if cache_path else None
+        if cached is None:
+            sampler,report=read_volume(run,row);sample=old.Snapshot(row.stem,row.time,row.tau);sample.native=True;sample.profile=native_axis(sampler)
+            report['axis_csv_check']=verify_axis_csv(sampler,row);report['slice_csv_checks']=[]
+            for angle in [0,45,90,135]:
+                plane,check=csv_plane(sampler,row,angle);report['slice_csv_checks'].append(check)
+                if angle==0:sample.planes['xy']=plane
+                if angle==90:sample.planes['xz']=plane
+            sample.planes['rotated30']=rotated_plane(sampler,sample.planes['xy'])
+            lo,ww=sampler.lower,sampler.width;select=abs(lo[:,2])<1e-12;xy=lo[select,:2];width=ww[select,None]
+            mesh_edge=np.stack([xy,xy+np.c_[width[:,0],np.zeros(len(width))],xy+width,xy+np.c_[np.zeros(len(width)),width[:,0]],xy],axis=1)*1e3
+            image=closeup=None
+            if not args.skip_volume and any(abs(row.tau-q)<1e-8 for q in old.FIGURE7_TAUS):
+                print('Raycasting actual AMR leaves:',sample.label,flush=True)
+                image=raycast(sampler,view,args.ray_steps)
+                if abs(row.tau-1.4)<1e-8:
+                    close=volume.make_view(run.mesh,round(args.volume_pixels*1.25),downstream=2.4,transverse=2.)
+                    closeup=raycast(sampler,close,args.ray_steps)
+            if cache_path:save_sample_cache(cache_path,fingerprint,sample,report,mesh_edge,image,closeup)
+            del sampler
+        else:sample,report,mesh_edge,image,closeup=cached
+        edges[row.stem]=mesh_edge
+        if image is not None:
+            save_volume_frame(image,view,sample,volout,args.dpi);rendered.append(image);volume_samples.append(sample)
+        if closeup is not None:
+            close=volume.make_view(run.mesh,round(args.volume_pixels*1.25),downstream=2.4,transverse=2.)
+            volume.plot_closeup(closeup,close,sample,volout,args.dpi)
+        reports.append(report);samples.append(sample)
         print('CSV ownership/field checks and 30° cut complete:',row.stem,flush=True)
     if args.only_initial_check:
         print(json.dumps(reports,indent=2));return
@@ -422,11 +499,13 @@ def main():
     summary=dict(source=str(run.folder.resolve()),source_parameters=run.parameters,actual_times_us=[s.time*1e6 for s in samples],actual_taus=[s.tau for s in samples],
                  validation=reports,schlieren_gradient_reference=schlieren,density_diagnostics=density_report,png_files=pngs,
                  volume=dict(sampling='Direct convex trilinear interpolation inside actual octree leaves; independent face traces; no uniform-grid solution reconstruction',
-                             pixels=args.volume_pixels,ray_steps=args.ray_steps,camera_fixed=True,transfer_functions_fixed=True),
+                             pixels=args.volume_pixels,ray_steps=args.ray_steps,camera_fixed=True,transfer_functions_fixed=True,
+                             maximum_ray_step_mm=float(np.max(view.depth)*run.mesh.radius/args.ray_steps*1e3)),
                  relative_rate_balance_definition='B/(abs(rate)+abs(net_outward_flux)+S_initial/t_end); momentum S_initial=(initial total mass)*incident speed',
                  solver_executed=False,original_data_modified=False)
     (output/'postprocess_summary.json').write_text(json.dumps(summary,indent=2)+'\n')
     command=[sys.executable,str(Path(__file__).resolve()),str(args.run.resolve()),'--output-dir',str(args.run.resolve()/'plots'),'--dpi',str(args.dpi),'--volume-pixels',str(args.volume_pixels),'--ray-steps',str(args.ray_steps)]
+    if args.cache_dir:command+=['--cache-dir',str(args.cache_dir.resolve())]
     (output/'plot_command.txt').write_text(shlex.join(command)+'\n')
     (output/'README.md').write_text(f'''# Planar shock–bubble AMR MPI / {args.run.name}
 
@@ -436,9 +515,11 @@ def main():
 
 每帧检查全部{int(run.h.mpi_ranks.iloc[0])}个owned分片、root_id/morton_path/level、LGL坐标、连通性、完整且无重叠的八叉树覆盖、层级计数、节点范围、六分量体积分、氦质心、∫XHe dV和EOS闭合。最细等效{'×'.join(map(str,run.mesh.counts))}、N={run.m['degree']}；图上的叶边界和层级来自真实AMR，未将所有叶伪装成固定网格。
 
-轴线主图保留每个实际叶的两端DG迹，按trace_segment分段连接原生LGL点。CSV只存半开归属侧的迹；切片是叶内线性诊断，不是光学沿程积分。黑白纹影采用共享梯度归一化与指数显示，未跨叶平滑或人为锐化激波。
+轴线主图保留每个实际叶的两端DG迹，按trace_segment分段连接原生LGL点。CSV只存一个归属侧的迹，核对时以文件记录的稳定叶ID为准；少量浮点面点的选侧与通用正侧容差规则不同，保留文件原选侧，不跨面平均。JSON记录这些面点的数量。切片是叶内线性诊断，不是光学沿程积分。黑白纹影采用共享梯度归一化与指数显示，未跨叶平滑或人为锐化激波。
 
 体绘制位于volume_rendering：蓝色为氦偏密度，橙色为(1-XHe)^2|∇ρ|，传递函数和相机跨时刻固定。光线直接定位实际AMR叶并对原生节点凸插值，没有把粗单元填充成一套更细CFD解。每个通道先在节点构造再插值，与旧脚本保持相同约定；这两种颜色不是压力色标。
+
+本次体绘制宽度采样{args.volume_pixels}像素，每条光线{args.ray_steps}步，最长物理步距约{np.max(view.depth)*run.mesh.radius/args.ray_steps*1e3:.3f} mm。增加显示采样不改变原始CFD分辨率。可选cache-dir仅存校验过的派生切片、原生轴线与渲染结果，按源文件大小、修改时间和渲染参数判定复用；不是求解器状态或重启动文件。
 
 density_wave_diagnostics含全域密度、随名义入射波移动的密度/压力窗口、空气区相对同帧外带均值的差，以及压力等值前沿候选。外带差是经验同帧参照，不是独立无泡解；等值前沿可分支、缺测或进入氦区，仅凭变形不能认定失稳。
 

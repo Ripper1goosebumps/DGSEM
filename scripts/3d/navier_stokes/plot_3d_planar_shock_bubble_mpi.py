@@ -559,7 +559,8 @@ def plot_early_axis(samples, mesh, output, dpi):
     axes[-1].axhline(0.5, color="#585e65", ls=":", lw=0.8)
     axes[-1].set(xlabel=r"$x/R_b$", xlim=(max(mesh.lower[0] / mesh.radius, min(mesh.shock_x / mesh.radius - 0.5, center - 2)),
                                          min(mesh.upper[0] / mesh.radius, center + 3.5)))
-    fig.suptitle("Early flow along the initial bubble axis · cellwise CSV profiles\n"
+    note = "native LGL nodes and separate DG traces" if all(s.native for s in samples) else "cellwise CSV profiles"
+    fig.suptitle(f"Early flow along the initial bubble axis · {note}\n"
                  "Dotted vertical line: initial shock · shaded band: initial bubble extent", fontsize=13)
     save_figure(fig, output / "14_early_axis_profiles.png", dpi)
 

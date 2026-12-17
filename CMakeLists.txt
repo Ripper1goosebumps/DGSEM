@@ -342,6 +342,10 @@ add_dgsem_example(dgsem3d_pullin_air_helium_implosion_amr_mpi
   examples/3d/navier_stokes/main_3d_pullin_air_helium_implosion_amr_mpi.cpp)
 add_dgsem_example(dgsem3d_wu_air_sf6_implosion_octant_amr_mpi
   examples/3d/navier_stokes/main_3d_wu_air_sf6_implosion_octant_amr_mpi.cpp)
+add_dgsem_example(dgsem3d_wu_air_sf6_implosion_full_mpi
+  examples/3d/navier_stokes/main_3d_wu_air_sf6_implosion_full_mpi.cpp)
+add_dgsem_example(dgsem3d_wu_stretched_buffer_mpi
+  examples/3d/navier_stokes/main_3d_wu_stretched_buffer_mpi.cpp)
 add_dgsem_example(dgsem3d_amr_navier_stokes
   examples/3d/navier_stokes/main_3d_amr_navier_stokes.cpp)
 add_dgsem_example(dgsem3d_amr_pressure_equilibrium

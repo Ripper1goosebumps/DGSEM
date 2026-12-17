@@ -2,9 +2,11 @@
 
 #include "dgsem3d.hpp"
 #include "dgsem/equations/3d/multicomponent_transport_3d.hpp"
+#include "wu_mirror_perturbation_3d.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -23,6 +25,10 @@ struct Parameters {
   double amplitude = .03, interfaceWidth = .05, shockWidth = .05;
   int wavenumber = 32, projectionDepth = 3;
   bool perturbation = true, sponge = true;
+  std::string perturbationForm = "original";
+  int perturbationBandlimit = 0; // zero: even ceiling of max(8,3*k)
+  int smoothBandlimit() const {const int l=std::max(8,3*wavenumber);return perturbationBandlimit?perturbationBandlimit:l+l%2;}
+  bool stretchedBuffer = false;
   double spongeFraction = .1, spongeStrength = 4;
   // LJ data: NIST JPCRD 16 (1987), p. 508, srd.nist.gov/JPCRD/jpcrd329.pdf.
   // Constant Pr_SF6=0.90 approximates NIST low-density 300 K tabulated mu/cp/k;
@@ -53,18 +59,42 @@ struct Parameters {
         (sponge && spongeStart() <= radius * shockRatio + 3 * shockWidth * radius) ||
         interfaceWidth > .1 || shockWidth > .1 || wavenumber < 1 || wavenumber > 256 ||
         projectionDepth < 0 || projectionDepth > 6 ||
+        (perturbationForm != "original" && perturbationForm != "smooth-mirror") ||
+        perturbationBandlimit < 0 || perturbationBandlimit > 192 || perturbationBandlimit%2 ||
+        (perturbation && amplitude>0 && perturbationForm=="smooth-mirror" &&
+         (wavenumber>64 || smoothBandlimit()>192)) ||
         (transport != "chapman-enskog" && transport != "inviscid") ||
-        (problem != "implosion" && problem != "uniform"))
+        (problem != "implosion" && problem != "uniform") || (stretchedBuffer && sponge))
       throw std::invalid_argument("Invalid Wu octant geometry, gas, sponge or sampling configuration.");
   }
 };
 
+// Signed directions and physical radii for the independent full-box case.
+// An empty callback selects the existing positive-octant problem.
+struct FullSphereGeometry {
+  std::function<double(const Eigen::Vector3d&)> radius;
+  std::array<double,2> bounds{};
+};
+
 class Problem {
  public:
-  explicit Problem(Parameters p) : p_(checked(std::move(p))),
+  explicit Problem(Parameters p, FullSphereGeometry full={}) : p_(checked(std::move(p))),
       equation_(Eigen::Vector2d(p_.gammaAir, p_.gammaSF6),
                 Eigen::Vector2d(p_.gasAir(), p_.gasSF6()),
-                PressureEquilibriumThetaInterfaceSpeed3D::kHLLCContact) {
+                PressureEquilibriumThetaInterfaceSpeed3D::kHLLCContact),full_(std::move(full)) {
+    const double activeAmplitude=p_.perturbation?p_.amplitude:0;
+    radiusBounds_={{p_.radius*(1-activeAmplitude),p_.radius*(1+activeAmplitude)}};
+    if(fullSphere()) {
+      radiusBounds_=full_.bounds;
+      if(!(radiusBounds_[0]>0 && radiusBounds_[0]<=radiusBounds_[1] &&
+           radiusBounds_[1]<p_.radius*p_.shockRatio))
+        throw std::invalid_argument("Full sphere must stay inside the initial shock");
+    } else if(p_.perturbation && p_.amplitude>0 && p_.perturbationForm=="smooth-mirror") {
+      smooth_=std::make_shared<WuMirrorPerturbation3D>(p_.wavenumber,p_.smoothBandlimit(),p_.amplitude);
+      radiusBounds_={{p_.radius*smooth_->minimumRadiusRatio(),p_.radius*smooth_->maximumRadiusRatio()}};
+      if(radiusBounds_[1]>=p_.radius*p_.shockRatio)
+        throw std::invalid_argument("Smooth interface bound overlaps the initial shock; reduce amplitude or increase shock radius ratio.");
+    }
     const double g = p_.gammaAir, m2 = p_.mach * p_.mach;
     const double c = (g + 1) * m2 / ((g - 1) * m2 + 2);
     const double d = 1 + 2 * g / (g + 1) * (m2 - 1);
@@ -91,13 +121,18 @@ class Problem {
         equation_, std::move(closure));
   }
   const Parameters& parameters() const {return p_;}
+  bool fullSphere() const {return bool(full_.radius);}
   const Equation& equation() const {return equation_;}
   const State& exterior() const {return exterior_;}
   auto diffusion() const {return diffusion_;}
   double densityRatio() const {return densityRatio_;}
   double pressureRatio() const {return pressureRatio_;}
+  const WuMirrorPerturbation3D* smoothPerturbation() const {return smooth_.get();}
+  const std::array<double,2>& interfaceRadiusBounds() const {return radiusBounds_;}
   double radiusAt(const Eigen::Vector3d& x) const {
     if (!p_.perturbation || x.norm() == 0) return p_.radius;
+    if(fullSphere())return full_.radius(x);
+    if(smooth_)return p_.radius*smooth_->radiusRatio(x.x(),x.y(),x.z());
     // Define the paper profile on the positive octant, then mirror it. This
     // does not assert smooth normal derivatives of the continuous formula at
     // every symmetry plane; this is an explicit limitation of the extension.
@@ -130,7 +165,8 @@ class Problem {
     if (!p_.sponge) return 0;
     double sum=0;
     for(int d=0;d<3;++d) {
-      const double a=std::clamp((x(d)-p_.spongeStart())/(p_.length*p_.spongeFraction),0.,1.);
+      const double coordinate=fullSphere()?std::abs(x(d)):x(d);
+      const double a=std::clamp((coordinate-p_.spongeStart())/(p_.length*p_.spongeFraction),0.,1.);
       sum+=a*a*a;
     }
     return p_.spongeStrength*p_.referenceSoundSpeed()/p_.radius*sum;
@@ -143,10 +179,10 @@ class Problem {
   }
   State average(const Eigen::Vector3d& lo,const Eigen::Vector3d& hi,int depth) const {
     if(p_.problem=="uniform")return exterior_;
-    const double rmin=lo.cwiseMax(0.).norm(),rmax=hi.norm(),h=(hi-lo).maxCoeff();
+    const double rmin=lo.cwiseMax(-hi).cwiseMax(0.).norm();
+    const double rmax=lo.cwiseAbs().cwiseMax(hi.cwiseAbs()).norm(),h=(hi-lo).maxCoeff();
     const double width=p_.interfaceWidth*p_.radius,shockWidth=p_.shockWidth*p_.radius;
-    const double a=p_.perturbation?p_.amplitude:0;
-    const bool cut=(rmax>p_.radius*(1-a)-4*width && rmin<p_.radius*(1+a)+4*width) ||
+    const bool cut=(rmax>radiusBounds_[0]-4*width && rmin<radiusBounds_[1]+4*width) ||
         (rmax>p_.radius*p_.shockRatio-4*shockWidth && rmin<p_.radius*p_.shockRatio+4*shockWidth);
     const Eigen::Vector3d mid=.5*(lo+hi),half=.5*(hi-lo);
     if(depth>0 && cut && h>2*std::min(width,shockWidth)) {
@@ -176,6 +212,9 @@ class Problem {
  private:
   static Parameters checked(Parameters p){p.validate();return p;}
   Parameters p_;Equation equation_;State exterior_;
+  FullSphereGeometry full_;
+  std::shared_ptr<const WuMirrorPerturbation3D> smooth_;
+  std::array<double,2> radiusBounds_{};
   double densityRatio_=0,pressureRatio_=0;
   std::shared_ptr<PressureEquilibriumMulticomponentNavierStokesDiffusion3D> diffusion_;
 };

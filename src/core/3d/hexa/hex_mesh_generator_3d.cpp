@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <algorithm>
 
 namespace dgsem {
 namespace {
@@ -66,6 +67,81 @@ void validateCartesianSpecification(double xMin, double xMax, double yMin,
 }
 
 }  // namespace
+
+std::vector<double> geometricBufferAxis3D(double minimum,double maximum,
+    int uniformElements,int bufferElements,double bufferLength) {
+  if(!std::isfinite(minimum) || !std::isfinite(maximum) || maximum<=minimum ||
+      uniformElements<1 || bufferElements<0 ||
+      !std::isfinite(bufferLength) || bufferLength<0 ||
+      (bufferElements==0)!=(bufferLength==0) ||
+      1LL+uniformElements+bufferElements>std::numeric_limits<int>::max())
+    throw std::invalid_argument("Invalid uniform/geometric axis specification");
+  const double h=(maximum-minimum)/uniformElements;
+  if(!std::isfinite(h) || h<=0 || !std::isfinite(maximum+bufferLength))
+    throw std::invalid_argument("Nonfinite geometric axis extent/spacing");
+  const double tolerance=64*std::numeric_limits<double>::epsilon()*std::max(bufferLength,h);
+  if(bufferElements && bufferLength<bufferElements*h-tolerance)
+    throw std::invalid_argument("Increasing buffer requires length >= count * first spacing");
+  if(bufferElements==1 && std::abs(bufferLength-h)>tolerance)
+    throw std::invalid_argument("One matched buffer interval must equal the uniform spacing");
+  auto length=[&](double logRatio) {
+    double sum=0;
+    for(int j=0;j<bufferElements;++j)sum+=h*std::exp(j*logRatio);
+    return sum;
+  };
+  double lo=0,hi=1;
+  if(bufferElements>1 && bufferLength>bufferElements*h+tolerance) {
+    while(length(hi)<bufferLength)hi*=2;
+    for(int i=0;i<100;++i){const double mid=.5*(lo+hi);if(length(mid)<bufferLength)lo=mid;else hi=mid;}
+  }else hi=0;
+  const double logRatio=.5*(lo+hi);
+  std::vector<double> edges;edges.reserve(1+uniformElements+bufferElements);
+  for(int i=0;i<=uniformElements;++i)edges.push_back(minimum+h*i);
+  edges.back()=maximum;
+  for(int j=0;j<bufferElements;++j)edges.push_back(edges.back()+h*std::exp(j*logRatio));
+  if(bufferElements)edges.back()=maximum+bufferLength;
+  for(std::size_t i=1;i<edges.size();++i)
+    if(!std::isfinite(edges[i]) || edges[i]<=edges[i-1])
+      throw std::invalid_argument("Geometric axis contains unrepresentable intervals");
+  return edges;
+}
+
+std::vector<double> linearWidthBufferAxis3D(double minimum,double maximum,
+    int uniformElements,int bufferElements,double bufferLength) {
+  // Reuse the common input/representability checks and unchanged main grid.
+  auto edges=geometricBufferAxis3D(minimum,maximum,uniformElements,bufferElements,bufferLength);
+  if(bufferElements<2)return edges;
+  const double h=(maximum-minimum)/uniformElements;
+  const double increment=std::max(0.,2*(bufferLength-bufferElements*h)/
+      (double(bufferElements)*(bufferElements-1)));
+  for(int j=1;j<=bufferElements;++j)
+    edges[uniformElements+j]=maximum+j*h+.5*increment*j*(j-1);
+  edges.back()=maximum+bufferLength;
+  for(std::size_t i=1;i<edges.size();++i)
+    if(!std::isfinite(edges[i]) || edges[i]<=edges[i-1])
+      throw std::invalid_argument("Linear-width buffer has unrepresentable intervals");
+  return edges;
+}
+
+MeshTopology3D CartesianHexMeshGenerator3D::buildTopology(
+    const std::vector<double>& x,const std::vector<double>& y,
+    const std::vector<double>& z,int numFaceNodes) {
+  for(const auto* axis:{&x,&y,&z}) {
+    if(axis->size()<2 || axis->size()>std::size_t(std::numeric_limits<int>::max()))
+      throw std::invalid_argument("Rectilinear axes require at least two finite increasing edges");
+    for(std::size_t i=0;i<axis->size();++i)
+      if(!std::isfinite((*axis)[i]) || (i &&
+          (!std::isfinite((*axis)[i]-(*axis)[i-1]) || (*axis)[i]<=(*axis)[i-1])))
+        throw std::invalid_argument("Rectilinear edges must be finite and strictly increasing");
+  }
+  const int nx=int(x.size())-1,ny=int(y.size())-1,nz=int(z.size())-1;
+  auto topology=buildTopology(0,nx,0,ny,0,nz,nx,ny,nz,numFaceNodes);
+  for(int k=0;k<=nz;++k)for(int j=0;j<=ny;++j)for(int i=0;i<=nx;++i) {
+    const int p=nodeIndex(i,j,k,nx+1,ny+1);
+    topology.nodeX(p)=x[i];topology.nodeY(p)=y[j];topology.nodeZ(p)=z[k];
+  }
+  return topology;
+}
 
 int CartesianHexMeshGenerator3D::numElements(int numElementsX,
                                               int numElementsY,

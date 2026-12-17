@@ -183,9 +183,15 @@ def view_basis(camera, roll):
 def rasterize(frame, radius_mm, pixels, camera, roll):
     eye, right, up = view_basis(camera, roll)
     def extent(v):
-        b = v*np.array([1., -1., 1.])
+        b = v*np.asarray(frame.get('octant_signs', [1., -1., 1.]))
         return -radius_mm*np.linalg.norm(np.minimum(b, 0)), radius_mm*np.linalg.norm(np.maximum(b, 0))
-    ulo, uhi = extent(right); vlo, vhi = extent(up)
+    if 'view_bounds' in frame:
+        lo, hi = np.asarray(frame['view_bounds'])
+        corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+        ulo, uhi = (corners@right).min(), (corners@right).max()
+        vlo, vhi = (corners@up).min(), (corners@up).max()
+    else:
+        ulo, uhi = extent(right); vlo, vhi = extent(up)
     span = max(uhi-ulo, vhi-vlo)*1.06
     uc, vc = (ulo+uhi)/2, (vlo+vhi)/2
     umin, vmax = uc-span/2, vc+span/2

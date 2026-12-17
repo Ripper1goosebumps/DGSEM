@@ -9,6 +9,11 @@ int main(int argc,char** argv) {
   auto require=[&](bool good,const char* message) {
     if(mpiAllReduceMin(good?1.:0.,comm)==0)throw std::runtime_error(message);
   };
+  auto identical=[](const Field3D& a,const Field3D& b) {
+    if(a.numVars()!=b.numVars() || a.numElements()!=b.numElements() || a.numNodesPerElement()!=b.numNodesPerElement())return false;
+    for(int v=0;v<a.numVars();++v)if(!(a.var(v).array()==b.var(v).array()).all())return false;
+    return true;
+  };
   try {
     model::Parameters p;p.projectionDepth=0;
     model::Problem physics(p);
@@ -88,6 +93,18 @@ int main(int argc,char** argv) {
     auto analysis=model::analyze(runtime.hyperbolic(),runtime.state(),*problem,cache,1,4,.157);
     require(analysis.uniformError<1e-13 && analysis.symmetryVelocity<1e-12,
         "Paired NS symmetry/farfield/sponge does not preserve uniform quiescent flow");
+    model::CenterAssignment3D emptyCore(runtime.hyperbolic(),.005);
+    auto constant=runtime.hyperbolic().sample([&](double,double,double)->Eigen::VectorXd{return problem->exterior();});
+    const auto constantBefore=constant.values();
+    const auto constantAudit=emptyCore.apply(runtime.hyperbolic(),constant);
+    require(constantAudit.change.isZero(0) && identical(constant.values(),constantBefore),
+        "Center assignment perturbed constant flow or failed on empty ranks");
+    if(mpi.size()>1) {
+      bool rejectedRadius=false;
+      try {model::CenterAssignment3D inconsistent(runtime.hyperbolic(),mpi.rank()==0?.005:.006);}
+      catch(const std::exception&){rejectedRadius=true;}
+      require(rejectedRadius,"Different center radii were not rejected collectively");
+    }
 
     // Analytic polynomial with independent theta survives refine/coarsen.
     auto analytic=[&](double x,double y,double z)->Eigen::VectorXd {
@@ -147,7 +164,133 @@ int main(int argc,char** argv) {
     const Eigen::VectorXd mixedResidual=mixedRuntime.hyperbolic().integral(mixedRuntime.state())-mixedBefore+mixedStep.boundary-mixedStep.source;
     balanced=true;for(int v=0;v<6;++v)balanced=balanced && std::abs(mixedResidual(v))<3e-13*std::max(1.,std::abs(mixedBefore(v)));
     require(balanced,"Coarse/fine NS boundary/source budget does not close");
-    if(mpi.isRoot())std::cout<<"Wu octant: driver, air/SF6 transport, mirror parity/normal traction, cubic sponge, uniform NS, empty ranks, independent theta, AMR transfer and source budgets passed\n";
+
+    // Independent exhaustive nearest-node oracle on a small replicated ROOT
+    // grid. The production core never gathers global nodes or state fields.
+    auto centerAnalytic=[&](double x,double y,double z)->Eigen::VectorXd {
+      model::State q;q<<0,0,0,0,.9+.1*x,.1+.05*y,3+.2*x-.1*y+.3*z;
+      const double rho=q(4)+q(5);q.head<3>()=rho*Eigen::Vector3d(x*(1+.2*y),-y*(1+.1*z),z*(1+.3*x));
+      q(3)=100000+.5*q.head<3>().squaredNorm()/rho;return q;
+    };
+    auto centerForest=discoverDistributedOctForest3D(mixedRoots.topology(),uniformDistributedLeaves3D(8,0,comm),comm);
+    h=std::make_unique<DistributedAdaptiveDGSpatialOperator3D>(ref,mixedRoots,std::move(centerForest),
+        setup.recipe.equation,setup.flux,setup.boundary,setup.recipe.volume,setup.recipe.source,comm);
+    auto centerInitial=h->sample(centerAnalytic);h.reset();
+    DistributedAdaptiveRuntime3D centerRuntime(setup.recipe,std::move(centerInitial),comm);
+    const auto& cop=centerRuntime.hyperbolic();constexpr double rc=.12;
+    model::CenterAssignment3D core(cop,rc),disabled(cop,0);
+    require(core.targetNodes()>1 && core.quadratureVolume()>0 && core.maximumDonorDistance()>0 &&
+        (mpi.size()==1 || core.remoteTargetNodes()>0),"Center donor test did not exercise its mask/remote donors");
+    auto assigned=centerRuntime.state(),untouched=assigned;
+    const auto disabledAudit=disabled.apply(cop,assigned);
+    require(disabledAudit.change.isZero(0) && identical(assigned.values(),untouched.values()),
+        "Disabled core changed the numerical state");
+    const auto beforeAssignment=cop.integral(assigned);
+    const auto localAudit=core.apply(cop,assigned);
+    model::CenterStepAudit3D localCore;localCore.change=localAudit.change;localCore.absolute=localAudit.absolute;
+    const auto globalCore=model::globalCenterAudit(localCore,comm);
+    require((cop.integral(assigned)-beforeAssignment-globalCore.change).cwiseAbs().maxCoeff()<2e-12 &&
+        globalCore.absolute.head<6>().norm()>1e-5 && globalCore.absolute(6)>0,
+        "Center integral audit or independent-theta change is vacuous/incorrect");
+    bool exact=true;const auto& cg=cop.localGeometry().elements();
+    for(int e=0;e<cop.numElements();++e)for(int n=0;n<ref.numNodes();++n) {
+      const int k=cop.localKnownIndex(e);const Eigen::Vector3d x(cg.x(n,k),cg.y(n,k),cg.z(n,k));
+      model::State expected=common::node(untouched.values(),n,e);
+      if(x.norm()<rc) {
+        double best=std::numeric_limits<double>::infinity();int be=-1,bn=-1;
+        const double unit=64*std::numeric_limits<double>::epsilon()*rc*rc;
+        for(int de=0;de<mixedRoots.numElements();++de)for(int dn=0;dn<ref.numNodes();++dn) {
+          const Eigen::Vector3d dx(mixedRoots.x()(dn,de),mixedRoots.y()(dn,de),mixedRoots.z()(dn,de));
+          if(dx.norm()<rc)continue;const double d=(dx-x).squaredNorm();
+          if(be<0 || std::floor(d/unit)<std::floor(best/unit) ||
+              (std::floor(d/unit)==std::floor(best/unit) && std::pair<int,int>{de,dn}<std::pair<int,int>{be,bn}))
+            {best=d;be=de;bn=dn;}
+        }
+        expected=centerAnalytic(mixedRoots.x()(bn,be),mixedRoots.y()(bn,be),mixedRoots.z()(bn,be));
+        const double donorP=problem->equation().pressure(expected),donorT=problem->temperature(expected);
+        for(int d=0;d<3;++d)if(std::abs(x(d))<1e-15)expected(d)=0;
+        expected(3)=100000+.5*expected.head<3>().squaredNorm()/(expected(4)+expected(5));
+        const model::State actual=common::node(assigned.values(),n,e);
+        exact=exact && std::abs(problem->equation().pressure(actual)-donorP)<1e-10 &&
+            std::abs(problem->temperature(actual)-donorT)<1e-10 &&
+            std::abs(core.distance(e,n)-std::sqrt(best))<1e-14;
+      }
+      exact=exact && (common::node(assigned.values(),n,e)-expected).cwiseAbs().maxCoeff()<1e-10;
+    }
+    require(exact,"Center donor differs from exhaustive oracle, changes exterior nodes, resets theta or heats mirror nodes");
+
+    // A trial stage can have a negative donor node while its cell mean is
+    // admissible. The existing limiter must run before donor copying; reducing
+    // dt alone cannot repair a residual roundoff-sized negative platform.
+    auto trial=cop.sample(centerAnalytic);
+    for(int e=0;e<cop.numElements();++e)for(int n=0;n<ref.numNodes();++n) {
+      const int k=cop.localKnownIndex(e);const double r=Eigen::Vector3d(cg.x(n,k),cg.y(n,k),cg.z(n,k)).norm();
+      if(r>=rc && r<.151)trial.var(4)(n,e)=-1e-13;
+    }
+    auto invalidTrial=trial;bool invalidDonor=false;
+    try {core.apply(cop,invalidTrial);}catch(const HyperbolicPositivityFailure3D&){invalidDonor=true;}
+    require(invalidDonor,"Pre-limiter donor regression did not contain an invalid selected donor");
+    const auto trialBefore=cop.integral(trial);
+    const auto trialAudit=model::globalCenterAudit(model::assignCenterAndLimit(cop,trial,core,positive),comm);
+    double speciesMinimum=0;
+    for(int e=0;e<trial.numElements();++e)for(int n=0;n<ref.numNodes();++n)speciesMinimum=std::min({speciesMinimum,trial.var(4)(n,e),trial.var(5)(n,e)});
+    require(mpiAllReduceMin(speciesMinimum,comm)>=0 &&
+        (cop.integral(trial)-trialBefore-trialAudit.change-trialAudit.positivity).head<6>().cwiseAbs().maxCoeff()<3e-12,
+        "Pre-copy donor limiter failed or its integral correction was charged to center assignment");
+
+    // Nontrivial base AND stage projections: the actual SSPRK3 integral
+    // identity detects use of RHS weights or omission of the base projection.
+    cache=common::snapshotCache(cop,mixedRoots);
+    const auto centerBefore=cop.integral(centerRuntime.state());
+    const auto centerStep=model::advance(centerRuntime,0,1e-9,positive,cache,setup,*problem,{},&core);
+    const model::State centerResidual=cop.integral(centerStep.state)-centerBefore+centerStep.boundary-
+        centerStep.source-centerStep.center.change-centerStep.center.positivity;
+    require(centerStep.center.calls==4 && centerStep.center.absolute.head<6>().norm()>1e-5 &&
+        (centerStep.center.rawAbsolute.array()+1e-13>=centerStep.center.absolute.array()).all() &&
+        centerResidual.head<6>().cwiseAbs().maxCoeff()<3e-12,
+        "Center SSPRK3 weighted correction does not close on NS evolution");
+    centerRuntime.acceptState(centerStep.state);
+    std::vector<AMRDecision3D> centerMark(centerRuntime.state().numElements(),AMRDecision3D::kKeep);
+    for(int e=0;e<int(centerMark.size());++e)if(centerRuntime.state().layout().cell(e).rootId()==0)centerMark[e]=AMRDecision3D::kRefine;
+    auto centerStats=centerRuntime.adapt(centerMark,options);
+    require(centerStats.newLeaves==15,"Center cache rebuild test did not adapt");
+    bool staleRejected=false;auto staleState=centerRuntime.state();
+    try {core.apply(centerRuntime.hyperbolic(),staleState);}
+    catch(const std::exception&){staleRejected=true;}
+    require(staleRejected,"A stale center donor cache survived AMR/migration");
+    model::CenterAssignment3D rebuilt(centerRuntime.hyperbolic(),rc);
+    auto rebuiltState=centerRuntime.state();const auto rebuiltBefore=centerRuntime.hyperbolic().integral(rebuiltState);
+    const auto rebuiltAudit=model::globalCenterAudit(model::assignCenterAndLimit(centerRuntime.hyperbolic(),rebuiltState,rebuilt,positive),comm);
+    require((centerRuntime.hyperbolic().integral(rebuiltState)-rebuiltBefore-rebuiltAudit.change-rebuiltAudit.positivity).head<6>().cwiseAbs().maxCoeff()<3e-12,
+        "Center AMR/migration projection lost its audit");
+
+    // Force a typed stage failure with a rapid energy sink, then compare to a
+    // clean attempt at exactly the accepted dt. Failed projections must leave
+    // neither state changes nor audit entries in the accepted result.
+    p.problem="uniform";problem=std::make_shared<model::Problem>(p);
+    auto retrySetup=model::discretization(ref,mixedRoots,problem,false);
+    const double energy=problem->exterior()(3);
+    retrySetup.recipe.source=[energy](const HyperbolicEquation3D&,const Eigen::VectorXd&,const Eigen::Vector3d&,double) {
+      Eigen::VectorXd s=Eigen::VectorXd::Zero(7);s(3)=-energy/1e-9;return s;
+    };
+    auto retryForest=discoverDistributedOctForest3D(mixedRoots.topology(),uniformDistributedLeaves3D(8,0,comm),comm);
+    h=std::make_unique<DistributedAdaptiveDGSpatialOperator3D>(ref,mixedRoots,std::move(retryForest),
+        retrySetup.recipe.equation,retrySetup.flux,retrySetup.boundary,retrySetup.recipe.volume,retrySetup.recipe.source,comm);
+    auto retryInitial=model::sampleInitial(*h,*problem);h.reset();
+    DistributedAdaptiveRuntime3D retryRuntime(retrySetup.recipe,std::move(retryInitial),comm);
+    model::CenterAssignment3D retryCore(retryRuntime.hyperbolic(),rc);
+    cache=common::snapshotCache(retryRuntime.hyperbolic(),mixedRoots);
+    const auto saved=retryRuntime.state();
+    const auto retried=model::advance(retryRuntime,0,2e-9,positive,cache,retrySetup,*problem,{},&retryCore);
+    const auto clean=model::advance(retryRuntime,0,retried.dt,positive,cache,retrySetup,*problem,{},&retryCore);
+    require(retried.rejected>0 && clean.rejected==0 && retried.center.calls==4 &&
+        identical(retryRuntime.state().values(),saved.values()) &&
+        identical(retried.state.values(),clean.state.values()) &&
+        retried.center.change.isApprox(clean.center.change,0) &&
+        retried.center.rawAbsolute.isApprox(clean.center.rawAbsolute,0) &&
+        retried.center.positivity.isApprox(clean.center.positivity,0),
+        "Rejected center assignments leaked into accepted state/audit");
+    if(mpi.isRoot())std::cout<<"Wu octant: transport, mirror, sponge, NS budgets; center nearest-node oracle, remote/empty ranks, independent theta, SSPRK3 weights, AMR rebuild and retry rollback passed\n";
     return 0;
   }catch(const std::exception& e){std::cerr<<"rank "<<mpi.rank()<<": "<<e.what()<<'\n';return 1;}
 }

@@ -91,7 +91,7 @@ def load_geometry(run, row, table, cache_path):
     return actual, actual_normals, prescribed, prescribed_normals, report
 
 
-def rasterize(vertices, normals, pixels, supersample, camera, roll, radius_mm, *, two_sided=False):
+def rasterize(vertices, normals, pixels, supersample, camera, roll, radius_mm, *, two_sided=False, material_colour=None):
     eye, right, up = continuous.raw.view_basis(camera, roll)
     raster_size = pixels*supersample
     span = 2*radius_mm*1.075
@@ -109,7 +109,7 @@ def rasterize(vertices, normals, pixels, supersample, camera, roll, radius_mm, *
     fill /= np.linalg.norm(fill)
     halfway = eye+light
     halfway /= np.linalg.norm(halfway)
-    green = np.array([.018, .96, .008])
+    green = np.array([.018, .96, .008]) if material_colour is None else np.asarray(material_colour)
     for triangle, heights, vertex_normals in zip(screen, z, normals):
         low = np.maximum(np.floor(triangle.min(axis=0)).astype(int), 0)
         high = np.minimum(np.ceil(triangle.max(axis=0)).astype(int), raster_size-1)
